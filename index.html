@@ -7070,6 +7070,63 @@ window.checkAccountRestriction = async function (userId) {
   return null;
 };
 
+// Register this Android device's Firebase token with the signed-in account.
+let androidPushRegistrationPromise = null;
+
+async function registerAndroidPushToken() {
+  if (
+    !window.AndroidPush ||
+    typeof window.AndroidPush.getFcmToken !== "function" ||
+    !currentUser ||
+    !session?.access_token
+  ) {
+    return;
+  }
+
+  if (androidPushRegistrationPromise) {
+    return androidPushRegistrationPromise;
+  }
+
+  androidPushRegistrationPromise = (async () => {
+    let token = "";
+
+    // Firebase may still be retrieving the token when the page first loads.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      token = window.AndroidPush.getFcmToken();
+
+      if (token) break;
+
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+
+    if (!token) {
+      console.log("Android Firebase token is not ready yet.");
+      return;
+    }
+
+    const { error } = await supabase.functions.invoke(
+      "register-device-push-token",
+      {
+        body: {
+          action: "register",
+          token: token
+        }
+      }
+    );
+
+    if (error) {
+      console.warn("Android push registration failed:", error.message);
+      return;
+    }
+
+    console.log("Android push device registered successfully.");
+  })().finally(() => {
+    androidPushRegistrationPromise = null;
+  });
+
+  return androidPushRegistrationPromise;
+}
+
 async function initAuth() {
   const { data, error } = await supabase.auth.getSession();
 
@@ -7104,6 +7161,7 @@ async function initAuth() {
     await loadUnreadCount();
     await loadNotifications();
     await registerPush().catch(console.log);
+    await registerAndroidPushToken();
   } else {
     console.log("No logged-in user yet");
   }
@@ -7214,6 +7272,7 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
     loadUnreadCount();
     loadNotifications();
     registerPush().catch(console.log);
+    registerAndroidPushToken();
   }
 
   if (event === "SIGNED_OUT") {
