@@ -30620,307 +30620,122 @@ window.profileNavigationUserId =
 
 
     // =================================================
-    // FOLLOW BUTTON
+    // FOLLOW RELATIONSHIP BUTTON
     // =================================================
 
-    const followContainer =
-        document.getElementById(
-            "followContainer"
-        );
+    const followContainer = document.getElementById("followContainer");
 
+    if (session?.user?.id && String(session.user.id) !== String(userId) && followContainer) {
+        const myId = session.user.id;
+        let relationship = {
+            iFollow: false,
+            theyFollow: false,
+            outgoingRequest: null,
+            incomingRequest: null
+        };
 
-    if (
-        session?.user?.id &&
-        String(session.user.id) !==
-        String(userId) &&
-        followContainer
-    ) {
+        const refreshRelationship = async () => {
+            const [outgoingFollowResult, incomingFollowResult, outgoingRequestResult, incomingRequestResult] = await Promise.all([
+                supabase.from("follows").select("id").eq("follower_id", myId).eq("following_id", userId).maybeSingle(),
+                supabase.from("follows").select("id").eq("follower_id", userId).eq("following_id", myId).maybeSingle(),
+                supabase.from("follow_requests").select("id,status").eq("sender_id", myId).eq("receiver_id", userId).eq("status", "pending").maybeSingle(),
+                supabase.from("follow_requests").select("id,status").eq("sender_id", userId).eq("receiver_id", myId).eq("status", "pending").maybeSingle()
+            ]);
+            for (const result of [outgoingFollowResult, incomingFollowResult, outgoingRequestResult, incomingRequestResult]) {
+                if (result.error) throw result.error;
+            }
+            relationship = {
+                iFollow: !!outgoingFollowResult.data,
+                theyFollow: !!incomingFollowResult.data,
+                outgoingRequest: outgoingRequestResult.data || null,
+                incomingRequest: incomingRequestResult.data || null
+            };
+        };
 
-        let existingFollow = null;
-        let pendingRequest = null;
+        const getState = () => {
+            if (relationship.iFollow && relationship.theyFollow) return "friends";
+            if (relationship.incomingRequest) return "incoming_request";
+            if (relationship.outgoingRequest) return "pending";
+            if (relationship.iFollow) return "following";
+            if (relationship.theyFollow) return "follow_back";
+            return "follow";
+        };
 
+        const renderFollowButton = () => {
+            const state = getState();
+            const labels = {
+                friends: "Friends",
+                incoming_request: relationship.iFollow ? "Following · Accept request" : "Accept request",
+                pending: relationship.theyFollow ? "Follow back · Requested" : "Requested",
+                following: "Following",
+                follow_back: "Follow back",
+                follow: "Follow"
+            };
+            const isAction = state === "follow" || state === "follow_back" || state === "incoming_request";
+            const background = isAction ? "#1d9bf0" : "#444";
+            followContainer.innerHTML = `<button id="followBtn" data-state="${state}" type="button" style="margin-top:10px;padding:8px 14px;border:none;border-radius:8px;background:${background};color:white;cursor:pointer;">${labels[state]}</button>`;
+            const button = document.getElementById("followBtn");
+            if (!button) return;
+
+            button.onclick = async () => {
+                if (!session?.user) { alert("Please log in first."); return; }
+                button.disabled = true;
+                try {
+                    if (state === "friends") {
+                        if (!confirm("You are friends. Do you want to unfriend this user?")) { button.disabled = false; return; }
+                        const { error } = await supabase.rpc("unfriend_user", { target_user_id: userId });
+                        if (error) throw error;
+                        await refreshRelationship();
+                        if (typeof window.loadFollowingUsers === "function") await window.loadFollowingUsers();
+                        renderFollowButton();
+                        return;
+                    }
+
+                    if (state === "following") {
+                        if (!confirm("You are following this user. Do you want to unfollow?")) { button.disabled = false; return; }
+                        const { error } = await supabase.from("follows").delete().eq("follower_id", myId).eq("following_id", userId);
+                        if (error) throw error;
+                        await refreshRelationship();
+                        if (typeof window.loadFollowingUsers === "function") await window.loadFollowingUsers();
+                        renderFollowButton();
+                        return;
+                    }
+
+                    if (state === "pending") {
+                        alert("Your follow request is still pending.");
+                        button.disabled = false;
+                        return;
+                    }
+
+                    if (state === "incoming_request") {
+                        if (typeof window.acceptFollowRequest !== "function") throw new Error("acceptFollowRequest() not found");
+                        await window.acceptFollowRequest(relationship.incomingRequest.id, userId);
+                        await refreshRelationship();
+                        renderFollowButton();
+                        return;
+                    }
+
+                    const result = await window.followUser(userId);
+                    if (result !== "pending" && result !== "following" && result !== "followed") {
+                        throw new Error("Could not send follow request.");
+                    }
+                    await refreshRelationship();
+                    renderFollowButton();
+                } catch (error) {
+                    console.error("FOLLOW RELATIONSHIP ACTION FAILED:", error);
+                    alert(error?.message || "Could not update follow status.");
+                    button.disabled = false;
+                }
+            };
+        };
 
         try {
-
-            const [
-                followResult,
-                requestResult
-            ] = await Promise.all([
-
-                supabase
-                    .from("follows")
-                    .select("id")
-                    .eq(
-                        "follower_id",
-                        session.user.id
-                    )
-                    .eq(
-                        "following_id",
-                        userId
-                    )
-                    .maybeSingle(),
-
-                supabase
-                    .from("follow_requests")
-                    .select("id,status")
-                    .eq(
-                        "sender_id",
-                        session.user.id
-                    )
-                    .eq(
-                        "receiver_id",
-                        userId
-                    )
-                    .eq(
-                        "status",
-                        "pending"
-                    )
-                    .maybeSingle()
-            ]);
-
-
-            existingFollow =
-                followResult?.data || null;
-
-            pendingRequest =
-                requestResult?.data || null;
-
+            await refreshRelationship();
+            renderFollowButton();
+        } catch (error) {
+            console.error("FOLLOW STATE LOAD FAILED:", error);
+            followContainer.innerHTML = `<span style="color:#aaa;font-size:13px;">Follow status unavailable</span>`;
         }
-        catch (error) {
-
-            console.warn(
-                "⚠️ FOLLOW STATE LOAD FAILED:",
-                error
-            );
-        }
-
-
-        let state =
-            existingFollow
-                ? "following"
-                : pendingRequest
-                    ? "pending"
-                    : "follow";
-
-
-        const renderFollowButton =
-            () => {
-
-                let text =
-                    "Follow";
-
-                let background =
-                    "#1d9bf0";
-
-
-                if (
-                    state ===
-                    "following"
-                ) {
-
-                    text =
-                        "Following";
-
-                    background =
-                        "#444";
-                }
-                else if (
-                    state ===
-                    "pending"
-                ) {
-
-                    text =
-                        "Requested";
-
-                    background =
-                        "#444";
-                }
-
-
-                followContainer.innerHTML = `
-
-<button
-    id="followBtn"
-    data-state="${state}"
-    type="button"
-    style="
-        margin-top:10px;
-        padding:8px 14px;
-        border:none;
-        border-radius:8px;
-        background:${background};
-        color:white;
-        cursor:pointer;
-    "
->
-${text}
-</button>
-`;
-
-
-                const button =
-                    document.getElementById(
-                        "followBtn"
-                    );
-
-
-                if (!button) {
-                    return;
-                }
-
-
-                button.onclick =
-                    async function () {
-
-                        if (
-                            !session?.user
-                        ) {
-
-                            alert(
-                                "Please log in first."
-                            );
-
-                            return;
-                        }
-
-
-                        button.disabled =
-                            true;
-
-
-                        try {
-
-                            if (
-                                state ===
-                                "following"
-                            ) {
-
-                                const {
-                                    error
-                                } =
-                                    await supabase
-                                        .from("follows")
-                                        .delete()
-                                        .eq(
-                                            "follower_id",
-                                            session.user.id
-                                        )
-                                        .eq(
-                                            "following_id",
-                                            userId
-                                        );
-
-
-                                if (error) {
-                                    throw error;
-                                }
-
-
-                                state =
-                                    "follow";
-
-
-                                if (
-                                    typeof window.loadFollowingUsers ===
-                                    "function"
-                                ) {
-
-                                    await window
-                                        .loadFollowingUsers();
-                                }
-
-
-                                renderFollowButton();
-
-                                return;
-                            }
-
-
-                            if (
-                                state ===
-                                "pending"
-                            ) {
-
-                                alert(
-                                    "⏳ Follow request is already pending."
-                                );
-
-                                button.disabled =
-                                    false;
-
-                                return;
-                            }
-
-
-                            if (
-                                typeof window.followUser !==
-                                "function"
-                            ) {
-
-                                throw new Error(
-                                    "followUser() not found"
-                                );
-                            }
-
-
-                            const result =
-                                await window.followUser(
-                                    userId
-                                );
-
-
-                            if (
-                                result ===
-                                "pending"
-                            ) {
-
-                                state =
-                                    "pending";
-
-                            }
-                            else if (
-                                result ===
-                                "following" ||
-                                result ===
-                                "followed"
-                            ) {
-
-                                state =
-                                    "following";
-
-                            }
-                            else {
-
-                                throw new Error(
-                                    "Unknown follow result: " +
-                                    result
-                                );
-                            }
-
-
-                            renderFollowButton();
-
-                        }
-                        catch (error) {
-
-                            console.error(
-                                "❌ FOLLOW ACTION FAILED:",
-                                error
-                            );
-
-                            alert(
-                                error?.message ||
-                                "Could not update follow status."
-                            );
-
-                            button.disabled =
-                                false;
-                        }
-                    };
-            };
-
-
-        renderFollowButton();
     }
 
 
@@ -37308,7 +37123,7 @@ window.followUser = async function(userId){
     const { data: targetProfile, error: profileError } =
         await supabase
             .from("profiles")
-            .select("allow_followers")
+            .select("allow_followers, post_privacy_mode, private_profile")
             .eq("id", userId)
             .single();
 
@@ -38148,26 +37963,29 @@ window.acceptFollowRequest = async function(requestId, senderId){
     // CREATE ACTUAL FOLLOW
     // ==========================================
 
-    const { error: followError } = await supabase
+    // Avoid duplicate follow rows when the requester already follows me.
+    const { data: existingFollow, error: existingFollowError } = await supabase
         .from("follows")
-        .insert({
-            follower_id: senderId,
-            following_id: session.user.id
-        });
+        .select("id")
+        .eq("follower_id", senderId)
+        .eq("following_id", session.user.id)
+        .maybeSingle();
 
-    if(followError){
-
-        console.error(
-            "❌ ACCEPT FOLLOW ERROR:",
-            followError
-        );
-
-        alert(
-            "Failed to accept request:\n\n" +
-            followError.message
-        );
-
+    if (existingFollowError) {
+        alert("Could not verify this follow request: " + existingFollowError.message);
         return;
+    }
+
+    if (!existingFollow) {
+        const { error: followError } = await supabase
+            .from("follows")
+            .insert({ follower_id: senderId, following_id: session.user.id });
+
+        if (followError) {
+            console.error("❌ ACCEPT FOLLOW ERROR:", followError);
+            alert("Failed to accept request:\n\n" + followError.message);
+            return;
+        }
     }
 
 
@@ -38192,6 +38010,18 @@ window.acceptFollowRequest = async function(requestId, senderId){
         );
 
         return;
+    }
+
+    // Clear a reciprocal pending request so the relationship does not remain stale.
+    const { error: reciprocalRequestError } = await supabase
+        .from("follow_requests")
+        .delete()
+        .eq("sender_id", session.user.id)
+        .eq("receiver_id", senderId)
+        .eq("status", "pending");
+
+    if (reciprocalRequestError) {
+        console.warn("Could not clear reciprocal follow request:", reciprocalRequestError);
     }
 
 
