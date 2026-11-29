@@ -5641,6 +5641,128 @@ body.dark #app .home-composer{--home-surface:#151515;--home-surface-alt:#101010;
 }
 </style>
 
+<style id="comments-theme-final-consistent-fix">
+/* Comments screen uses the same saved app appearance as the rest of SocialApp. */
+:root {
+  --comments-accent: var(--sa-accent, #8a2be2);
+  --comments-bg: var(--screen-bg, #ffffff);
+  --comments-surface: var(--screen-surface, #ffffff);
+  --comments-card: var(--screen-surface-2, #ffffff);
+  --comments-input: var(--screen-input, #eeeeee);
+  --comments-border: var(--screen-border, #dddddd);
+  --comments-text: var(--screen-text, #171717);
+  --comments-muted: var(--screen-muted, #666666);
+  --comments-shadow: 0 4px 14px rgba(0,0,0,.09);
+}
+body.dark {
+  --comments-bg: #0f0f0f;
+  --comments-surface: #151515;
+  --comments-card: #1b1b1b;
+  --comments-input: #242424;
+  --comments-border: #303030;
+  --comments-text: #f5f5f5;
+  --comments-muted: #a8a8a8;
+  --comments-shadow: 0 5px 18px rgba(0,0,0,.28);
+}
+#commentsScreen {
+  background: var(--comments-bg) !important;
+  color: var(--comments-text) !important;
+}
+#commentsScreen #commentPostLikeArea,
+#commentsScreen #commentsBody,
+#commentsScreen #commentsBody > div,
+#commentsScreen #panelComments,
+#commentsScreen #commentInputBar,
+#commentsScreen #commentFilters {
+  background-color: var(--comments-surface) !important;
+  color: var(--comments-text) !important;
+  border-color: var(--comments-border) !important;
+}
+/* The post preview container follows the active app theme; actual video/image pixels remain unchanged. */
+#commentsScreen #commentMedia,
+#commentsScreen #commentMediaContent {
+  background: var(--comments-bg) !important;
+  color: var(--comments-text) !important;
+}
+#commentsScreen #commentSearch,
+#commentsScreen #commentSort,
+#commentsScreen #panelInput,
+#commentsScreen #commentMediaBtn,
+#commentsScreen #voiceBtn {
+  background: var(--comments-input) !important;
+  color: var(--comments-text) !important;
+  border: 1px solid var(--comments-border) !important;
+}
+#commentsScreen input::placeholder,
+#commentsScreen textarea::placeholder,
+#commentsScreen #commentTypingIndicator,
+#commentsScreen .comment-time,
+#commentsScreen .commentTime {
+  color: var(--comments-muted) !important;
+  opacity: 1 !important;
+}
+#commentsScreen .commentFilter {
+  background: var(--comments-input) !important;
+  color: var(--comments-text) !important;
+  border: 1px solid var(--comments-border) !important;
+}
+#commentsScreen .commentFilter.active {
+  background: var(--comments-accent) !important;
+  color: #fff !important;
+  border-color: var(--comments-accent) !important;
+}
+/* The renderer currently gives comment cards a dark inline background.
+   Override it in both modes using the active app palette. */
+#commentsScreen #panelComments .commentItem,
+#commentsScreen #panelComments .commentCard,
+#commentsScreen #panelComments .replyCard {
+  background: var(--comments-card) !important;
+  color: var(--comments-text) !important;
+  border: 1px solid var(--comments-border) !important;
+  border-radius: var(--sa-card-radius, 20px) !important;
+  box-shadow: var(--comments-shadow) !important;
+}
+#commentsScreen #panelComments .commentItem :is(p,span,strong,b,small,div),
+#commentsScreen #panelComments .commentCard :is(p,span,strong,b,small,div),
+#commentsScreen #panelComments .replyCard :is(p,span,strong,b,small,div) {
+  color: inherit;
+}
+#commentsScreen #panelComments .commentItem [style*="color:#fff"],
+#commentsScreen #panelComments .commentItem [style*="color: white"],
+#commentsScreen #panelComments .commentItem [style*="color:white"],
+#commentsScreen #panelComments .commentCard [style*="color:#fff"],
+#commentsScreen #panelComments .commentCard [style*="color:white"],
+#commentsScreen #panelComments .replyCard [style*="color:white"] {
+  color: var(--comments-text) !important;
+}
+#commentsScreen #panelComments .commentItem [style*="color:#aaa"],
+#commentsScreen #panelComments .commentItem [style*="color:#888"],
+#commentsScreen #panelComments .commentCard [style*="color:#aaa"],
+#commentsScreen #panelComments .commentCard [style*="color:#888"] {
+  color: var(--comments-muted) !important;
+}
+#commentsScreen #commentInputBar { border-top: 1px solid var(--comments-border) !important; }
+#commentsScreen #commentPostLikeArea button:not([style*="background:#0095f6"]):not([style*="background: rgb(0, 149, 246)"]) {
+  color: var(--comments-text) !important;
+}
+#commentsScreen #panelPostBtn,
+#commentsScreen #commentPostBtn {
+  background: var(--comments-accent) !important;
+  color: #fff !important;
+  border-color: var(--comments-accent) !important;
+}
+/* Respect the app-wide rounded/square card preference. */
+body[data-sa-card-style="square"] #commentsScreen #panelComments .commentItem,
+body[data-sa-card-style="square"] #commentsScreen #panelComments .commentCard,
+body[data-sa-card-style="square"] #commentsScreen #panelComments .replyCard {
+  border-radius: 4px !important;
+}
+body[data-sa-card-style="rounded"] #commentsScreen #panelComments .commentItem,
+body[data-sa-card-style="rounded"] #commentsScreen #panelComments .commentCard,
+body[data-sa-card-style="rounded"] #commentsScreen #panelComments .replyCard {
+  border-radius: 20px !important;
+}
+</style>
 </head>
 <body class="dark">
   
@@ -60847,128 +60969,7 @@ https://instagram.com/yourname"></textarea>
   }
   const avatarHtml=avatar?'<a href="'+portfolioEscape(profileHref)+'"><img src="'+portfolioEscape(avatar)+'" alt="Open creator profile" style="width:88px;height:88px;border-radius:50%;object-fit:cover;margin-bottom:12px"></a>':'';
   const verified=profile.verified===true?'<span class="verified">✓ Verified</span>':'';
-  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style>
-<style id="comments-theme-final-consistent-fix">
-/* Comments screen uses the same saved app appearance as the rest of SocialApp. */
-:root {
-  --comments-accent: var(--sa-accent, #8a2be2);
-  --comments-bg: #ffffff;
-  --comments-surface: #ffffff;
-  --comments-card: #ffffff;
-  --comments-input: #f1f1f1;
-  --comments-border: #e1e1e1;
-  --comments-text: #171717;
-  --comments-muted: #707070;
-  --comments-shadow: 0 4px 14px rgba(0,0,0,.09);
-}
-body.dark {
-  --comments-bg: #0f0f0f;
-  --comments-surface: #151515;
-  --comments-card: #1b1b1b;
-  --comments-input: #242424;
-  --comments-border: #303030;
-  --comments-text: #f5f5f5;
-  --comments-muted: #a8a8a8;
-  --comments-shadow: 0 5px 18px rgba(0,0,0,.28);
-}
-#commentsScreen {
-  background: var(--comments-bg) !important;
-  color: var(--comments-text) !important;
-}
-#commentsScreen #commentPostLikeArea,
-#commentsScreen #commentsBody,
-#commentsScreen #commentsBody > div,
-#commentsScreen #panelComments,
-#commentsScreen #commentInputBar,
-#commentsScreen #commentFilters {
-  background-color: var(--comments-surface) !important;
-  color: var(--comments-text) !important;
-  border-color: var(--comments-border) !important;
-}
-/* Preserve black letterboxing behind media; it is part of the media viewer,
-   not the comments page theme. */
-#commentsScreen #commentMedia { background: #000 !important; }
-#commentsScreen #commentSearch,
-#commentsScreen #commentSort,
-#commentsScreen #panelInput,
-#commentsScreen #commentMediaBtn,
-#commentsScreen #voiceBtn {
-  background: var(--comments-input) !important;
-  color: var(--comments-text) !important;
-  border: 1px solid var(--comments-border) !important;
-}
-#commentsScreen input::placeholder,
-#commentsScreen textarea::placeholder,
-#commentsScreen #commentTypingIndicator,
-#commentsScreen .comment-time,
-#commentsScreen .commentTime {
-  color: var(--comments-muted) !important;
-  opacity: 1 !important;
-}
-#commentsScreen .commentFilter {
-  background: var(--comments-input) !important;
-  color: var(--comments-text) !important;
-  border: 1px solid var(--comments-border) !important;
-}
-#commentsScreen .commentFilter.active {
-  background: var(--comments-accent) !important;
-  color: #fff !important;
-  border-color: var(--comments-accent) !important;
-}
-/* The renderer currently gives comment cards a dark inline background.
-   Override it in both modes using the active app palette. */
-#commentsScreen #panelComments .commentItem,
-#commentsScreen #panelComments .commentCard,
-#commentsScreen #panelComments .replyCard {
-  background: var(--comments-card) !important;
-  color: var(--comments-text) !important;
-  border: 1px solid var(--comments-border) !important;
-  border-radius: var(--sa-card-radius, 20px) !important;
-  box-shadow: var(--comments-shadow) !important;
-}
-#commentsScreen #panelComments .commentItem :is(p,span,strong,b,small,div),
-#commentsScreen #panelComments .commentCard :is(p,span,strong,b,small,div),
-#commentsScreen #panelComments .replyCard :is(p,span,strong,b,small,div) {
-  color: inherit;
-}
-#commentsScreen #panelComments .commentItem [style*="color:#fff"],
-#commentsScreen #panelComments .commentItem [style*="color: white"],
-#commentsScreen #panelComments .commentItem [style*="color:white"],
-#commentsScreen #panelComments .commentCard [style*="color:#fff"],
-#commentsScreen #panelComments .commentCard [style*="color:white"],
-#commentsScreen #panelComments .replyCard [style*="color:white"] {
-  color: var(--comments-text) !important;
-}
-#commentsScreen #panelComments .commentItem [style*="color:#aaa"],
-#commentsScreen #panelComments .commentItem [style*="color:#888"],
-#commentsScreen #panelComments .commentCard [style*="color:#aaa"],
-#commentsScreen #panelComments .commentCard [style*="color:#888"] {
-  color: var(--comments-muted) !important;
-}
-#commentsScreen #commentInputBar { border-top: 1px solid var(--comments-border) !important; }
-#commentsScreen #commentPostLikeArea button:not([style*="background:#0095f6"]):not([style*="background: rgb(0, 149, 246)"]) {
-  color: var(--comments-text) !important;
-}
-#commentsScreen #panelPostBtn,
-#commentsScreen #commentPostBtn {
-  background: var(--comments-accent) !important;
-  color: #fff !important;
-  border-color: var(--comments-accent) !important;
-}
-/* Respect the app-wide rounded/square card preference. */
-body[data-sa-card-style="square"] #commentsScreen #panelComments .commentItem,
-body[data-sa-card-style="square"] #commentsScreen #panelComments .commentCard,
-body[data-sa-card-style="square"] #commentsScreen #panelComments .replyCard {
-  border-radius: 4px !important;
-}
-body[data-sa-card-style="rounded"] #commentsScreen #panelComments .commentItem,
-body[data-sa-card-style="rounded"] #commentsScreen #panelComments .commentCard,
-body[data-sa-card-style="rounded"] #commentsScreen #panelComments .replyCard {
-  border-radius: 20px !important;
-}
-</style>
-
-</head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
+  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style></head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
   const blob=new Blob([html],{type:'text/html;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='SocialApp-Creator-Portfolio.html';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2500);
   message('saPortfolioMessage','Portfolio exported. Images and smaller videos are embedded in the file; very large videos use a secure link that expires after 7 days.');
  }
