@@ -50692,6 +50692,80 @@ async function loadNotifications() {
 }
 
 // =====================================================
+// ANDROID PUSH NOTIFICATION TAP HANDOFF
+// Receives notification metadata from MainActivity for both cold and warm starts.
+// =====================================================
+window.handleAndroidNotificationTap = async function(payload) {
+  try {
+    const details = (payload && typeof payload === "object") ? payload : {};
+    const tapKey = [
+      details.notification_id || details.id || "",
+      details.sender_id || "",
+      details.type || "",
+      details.post_id || "",
+      details.story_id || ""
+    ].join("|");
+
+    if (window.__socialAppLastAndroidNotificationTap === tapKey &&
+        Date.now() - (window.__socialAppLastAndroidNotificationTapAt || 0) < 2500) {
+      return true;
+    }
+    window.__socialAppLastAndroidNotificationTap = tapKey;
+    window.__socialAppLastAndroidNotificationTapAt = Date.now();
+
+    // Wait briefly for Supabase auth and the app's notification functions to initialize.
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (window.supabase && window.openNotification && window.openNotifications) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+
+    const notificationId = details.notification_id || details.id || null;
+    if (notificationId) {
+      await window.openNotification(String(notificationId));
+      return true;
+    }
+
+    // Some push senders only include routing metadata. Resolve the matching
+    // notification row for the signed-in recipient before opening it.
+    const activeUserId =
+      window.currentUser?.id ||
+      window.session?.user?.id ||
+      (typeof currentUser !== "undefined" ? currentUser?.id : null) ||
+      (typeof session !== "undefined" ? session?.user?.id : null);
+
+    if (activeUserId && details.sender_id && details.type) {
+      let query = window.supabase
+        .from("notifications")
+        .select("id")
+        .eq("user_id", activeUserId)
+        .eq("sender_id", String(details.sender_id))
+        .eq("type", String(details.type))
+        .order("created_at", { ascending: false })
+        .limit(1);
+
+      if (details.post_id) query = query.eq("post_id", String(details.post_id));
+      if (details.story_id) query = query.eq("story_id", String(details.story_id));
+
+      const { data, error } = await query.maybeSingle();
+      if (!error && data?.id) {
+        await window.openNotification(String(data.id));
+        return true;
+      }
+    }
+
+    // Never leave a tap apparently dead: at minimum show the notification list.
+    await window.openNotifications(true);
+    return true;
+  } catch (error) {
+    console.error("Android notification tap could not be opened:", error);
+    try {
+      await window.openNotifications(true);
+    } catch (_) {}
+    return false;
+  }
+};
+
+// =====================================================
 // OPEN NOTIFICATION
 // =====================================================
 
