@@ -30685,9 +30685,14 @@ window.profileNavigationUserId =
                         if (!confirm("You are friends. Do you want to unfriend this user?")) { button.disabled = false; return; }
                         const { error } = await supabase.rpc("unfriend_user", { target_user_id: userId });
                         if (error) throw error;
-                        await refreshRelationship();
-                        if (typeof window.loadFollowingUsers === "function") await window.loadFollowingUsers();
+                        // Update the button immediately after the database confirms the action.
+                        relationship.iFollow = false;
+                        relationship.theyFollow = false;
+                        relationship.outgoingRequest = null;
+                        relationship.incomingRequest = null;
                         renderFollowButton();
+                        if (typeof window.loadFollowingUsers === "function") await window.loadFollowingUsers();
+                        refreshRelationship().then(renderFollowButton).catch(error => console.warn("Follow state refresh:", error));
                         return;
                     }
 
@@ -30695,9 +30700,10 @@ window.profileNavigationUserId =
                         if (!confirm("You are following this user. Do you want to unfollow?")) { button.disabled = false; return; }
                         const { error } = await supabase.from("follows").delete().eq("follower_id", myId).eq("following_id", userId);
                         if (error) throw error;
-                        await refreshRelationship();
-                        if (typeof window.loadFollowingUsers === "function") await window.loadFollowingUsers();
+                        relationship.iFollow = false;
                         renderFollowButton();
+                        if (typeof window.loadFollowingUsers === "function") await window.loadFollowingUsers();
+                        refreshRelationship().then(renderFollowButton).catch(error => console.warn("Follow state refresh:", error));
                         return;
                     }
 
@@ -30725,16 +30731,21 @@ window.profileNavigationUserId =
                             throw new Error("The pending request could not be cancelled. It may already have been handled.");
                         }
 
-                        await refreshRelationship();
+                        // The request is now cancelled; show Follow without waiting for another read.
+                        relationship.outgoingRequest = null;
                         renderFollowButton();
+                        refreshRelationship().then(renderFollowButton).catch(error => console.warn("Follow state refresh:", error));
                         return;
                     }
 
                     if (state === "incoming_request") {
                         if (typeof window.acceptFollowRequest !== "function") throw new Error("acceptFollowRequest() not found");
                         await window.acceptFollowRequest(relationship.incomingRequest.id, userId);
-                        await refreshRelationship();
+                        relationship.iFollow = true;
+                        relationship.incomingRequest = null;
+                        relationship.outgoingRequest = null;
                         renderFollowButton();
+                        refreshRelationship().then(renderFollowButton).catch(error => console.warn("Follow state refresh:", error));
                         return;
                     }
 
@@ -30742,8 +30753,10 @@ window.profileNavigationUserId =
                     if (result !== "pending" && result !== "following" && result !== "followed") {
                         throw new Error("Could not send follow request.");
                     }
-                    await refreshRelationship();
+                    // Show Requested as soon as the request insert succeeds; refresh quietly afterward.
+                    relationship.outgoingRequest = { id: null, status: "pending" };
                     renderFollowButton();
+                    refreshRelationship().then(renderFollowButton).catch(error => console.warn("Follow state refresh:", error));
                 } catch (error) {
                     console.error("FOLLOW RELATIONSHIP ACTION FAILED:", error);
                     alert(error?.message || "Could not update follow status.");
