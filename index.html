@@ -5596,6 +5596,51 @@ body.dark #app .home-composer{--home-surface:#151515;--home-surface-alt:#101010;
 }
 </style>
 
+
+<style id="comments-immediate-preview-theme-scroll-fix">
+#commentsScreen {
+  background:var(--screen-bg, var(--bg, #000)) !important;
+  color:var(--screen-text, var(--text, #fff)) !important;
+}
+#commentsScreen #commentPostLikeArea,
+#commentsScreen #commentsBody,
+#commentsScreen #panelComments {
+  background:var(--screen-surface, var(--card, #171717)) !important;
+  color:var(--screen-text, var(--text, #fff)) !important;
+}
+#commentsScreen #commentMedia {
+  background:var(--screen-bg, var(--bg, #000)) !important;
+}
+#commentsScreen .comments-post-like-btn {
+  background:var(--screen-soft, var(--card, #222)) !important;
+  color:var(--screen-text, var(--text, #fff)) !important;
+  border-color:var(--screen-border, rgba(128,128,128,.25)) !important;
+}
+#commentsScreen .comments-loading-state {
+  color:var(--screen-muted, #999) !important;
+}
+</style>
+
+
+<style id="comments-post-preview-size-enhancement">
+#commentsScreen #commentMedia {
+  height:46vh !important;
+  min-height:320px !important;
+  max-height:52vh !important;
+}
+#commentsScreen #commentMediaContent img,
+#commentsScreen #commentMediaContent video {
+  max-height:48vh !important;
+  max-width:100% !important;
+  object-fit:contain !important;
+}
+@media (max-height:650px) {
+  #commentsScreen #commentMedia { height:42vh !important; min-height:250px !important; }
+  #commentsScreen #commentMediaContent img,
+  #commentsScreen #commentMediaContent video { max-height:40vh !important; }
+}
+</style>
+
 </head>
 <body class="dark">
   
@@ -12837,6 +12882,7 @@ const COMMENTS_PER_PAGE = 20;
 const REPLIES_PER_PAGE = 10;
 
 let loadingComments = false;
+let loadingCommentsSession = 0;
 let hasMoreComments = true;
 
 let reactionCommentId = null;
@@ -12861,17 +12907,152 @@ window.reactionProfileReturn = null;
 
 window.commentsSessionId = 0;
 
+// Find a post already present in the feed cache so the Comments screen can
+// show the selected post immediately, without waiting for a network round-trip.
+window.getCachedCommentsPost = function (postId) {
+    const matches = (items) => Array.isArray(items)
+        ? items.find(item => String(item?.id) === String(postId))
+        : null;
+
+    let cached = matches(window.postsState);
+    if (cached) return cached;
+
+    const cache = window.feedCache || {};
+    for (const items of Object.values(cache)) {
+        cached = matches(items);
+        if (cached) return cached;
+    }
+
+    return null;
+};
+
+// Paint cached post content synchronously. The authoritative post fetch below
+// will refresh this preview when it completes. All surfaces use active theme vars.
+window.renderImmediateCommentsPost = function (post) {
+    if (!post) return;
+
+    const media = document.getElementById("commentMediaContent");
+    const likeArea = document.getElementById("commentPostLikeArea");
+    if (!media || !likeArea) return;
+
+    const mediaUrl = post.file_url || post.media_url || "";
+    const usableUrl = /^(https?:|data:|blob:)/i.test(String(mediaUrl));
+
+    if (post.media_type === "image" && usableUrl) {
+        const img = document.createElement("img");
+        img.alt = "Post image";
+        img.src = mediaUrl;
+        img.style.cssText = "width:100%;max-height:440px;object-fit:contain;border-radius:18px;display:block";
+        media.replaceChildren(img);
+    } else if (post.media_type === "video" && usableUrl) {
+        const video = document.createElement("video");
+        video.src = mediaUrl;
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.style.cssText = "width:100%;max-height:440px;object-fit:contain;border-radius:18px;display:block;background:#000";
+        media.replaceChildren(video);
+    } else if (post.content) {
+        const text = document.createElement("div");
+        text.textContent = post.content;
+        text.style.cssText = "width:100%;min-height:30vh;display:flex;justify-content:center;align-items:center;padding:30px;box-sizing:border-box;color:var(--screen-text);font-size:20px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;text-align:center";
+        media.replaceChildren(text);
+    } else {
+        const placeholder = document.createElement("div");
+        placeholder.textContent = "Loading post…";
+        placeholder.style.cssText = "padding:24px;color:var(--screen-muted);text-align:center";
+        media.replaceChildren(placeholder);
+    }
+
+    const likeButton = document.createElement("button");
+    likeButton.className = "comments-post-like-btn";
+    likeButton.type = "button";
+    likeButton.textContent = `🤍 Like Post (${Number(post.likes || 0)})`;
+    likeButton.style.cssText = "width:100%;height:46px;border:1px solid var(--screen-border);border-radius:12px;background:var(--screen-soft);color:var(--screen-text);font-size:15px;font-weight:600;cursor:pointer";
+    likeButton.addEventListener("click", () => {
+        if (typeof window.socialAppLikePostV2 === "function") {
+            window.socialAppLikePostV2(post.id);
+        }
+    });
+
+    const viewCount = document.createElement("div");
+    viewCount.className = "post-view-count comments-post-view-count";
+    viewCount.dataset.postId = String(post.id);
+    viewCount.style.cssText = "margin-top:8px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;color:var(--screen-muted)";
+    viewCount.innerHTML = '<svg class="post-view-icon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false" style="display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.7"/></svg><span class="post-view-label">— views</span>';
+    likeArea.replaceChildren(likeButton, viewCount);
+};
+
 window.openComments = async function (
     postId,
     targetCommentId = null,
     addHistory = true
 ) {
 
-// Capture Home BEFORE Comments changes the navigation state.
-if (history.state?.appScreen === "app" &&
-    typeof window.saveHomeScroll === "function") {
-    window.saveHomeScroll(true);
+// Capture the exact Home feed position BEFORE changing screens. Also save
+// the tapped card's viewport offset so it can be put back in the same place
+// even if the browser performs a small layout adjustment while Comments is open.
+const homeApp = document.getElementById("app");
+const profileScreenForComments = document.getElementById("profileScreen");
+const navigationScreenForComments =
+    window.appNavigation?.current?.screen || history.state?.appScreen || "";
+const homeIsActuallyVisibleForComments =
+    navigationScreenForComments === "app" ||
+    (!navigationScreenForComments && homeApp &&
+     homeApp.style.display !== "none" &&
+     (!profileScreenForComments || profileScreenForComments.style.display === "none"));
+
+if (homeIsActuallyVisibleForComments) {
+    const homePostsScroller = document.getElementById("posts");
+    const tappedPostCard = document.getElementById("post-" + String(postId));
+    const cardRect = tappedPostCard?.getBoundingClientRect?.();
+    window.__commentsHomeScrollSnapshot = {
+        postId: String(postId),
+        element: homePostsScroller ? "posts" : "window",
+        posts: homePostsScroller ? homePostsScroller.scrollTop : 0,
+        window: window.scrollY || document.documentElement.scrollTop || 0,
+        scrollY: homePostsScroller
+            ? homePostsScroller.scrollTop
+            : (window.scrollY || document.documentElement.scrollTop || 0),
+        cardTop: cardRect ? cardRect.top : null,
+        capturedAt: Date.now()
+    };
+    window.__homeProfileScrollSnapshot = window.__commentsHomeScrollSnapshot;
+    window.homeScrollElement = homePostsScroller ? "posts" : "window";
+    window.homeScrollY = homePostsScroller
+        ? homePostsScroller.scrollTop
+        : (window.scrollY || document.documentElement.scrollTop || 0);
+    if (typeof window.saveHomeScroll === "function") {
+        window.saveHomeScroll(true);
+    }
 }
+
+// Restore by anchoring the original post card, not merely by replaying a
+// stale scrollTop. This keeps the same card at the same viewport position.
+window.restoreCommentsHomePosition = function () {
+    const snapshot = window.__commentsHomeScrollSnapshot;
+    if (!snapshot) return;
+    const postsScroller = document.getElementById("posts");
+    const postCard = document.getElementById("post-" + String(snapshot.postId));
+    if (snapshot.element === "posts" && postsScroller) {
+        if (postCard && Number.isFinite(Number(snapshot.cardTop))) {
+            const currentTop = postCard.getBoundingClientRect().top;
+            postsScroller.scrollTop += currentTop - Number(snapshot.cardTop);
+        } else {
+            postsScroller.scrollTop = Number(snapshot.posts) || 0;
+        }
+        window.homeScrollY = postsScroller.scrollTop;
+        window.homeScrollElement = "posts";
+    } else {
+        if (postCard && Number.isFinite(Number(snapshot.cardTop))) {
+            window.scrollBy(0, postCard.getBoundingClientRect().top - Number(snapshot.cardTop));
+        } else {
+            window.scrollTo({ top: Number(snapshot.window) || 0, left: 0, behavior: "auto" });
+        }
+        window.homeScrollY = window.scrollY || 0;
+        window.homeScrollElement = "window";
+    }
+};
   
 // =====================================================
 // NAVIGATION RESTORE OVERRIDE
@@ -13136,7 +13317,30 @@ if (
     container &&
     !restoringExistingComments
 ) {
-    container.innerHTML = "";
+    container.innerHTML = '<div class="comments-loading-state" style="padding:24px;text-align:center;color:#aaa;">Loading comments...</div>';
+}
+
+// Never leave the previous post's preview or like controls visible
+// while the newly selected post is being fetched.
+if (!restoringExistingComments) {
+    const oldMedia = document.getElementById("commentMediaContent");
+    const oldLikeArea = document.getElementById("commentPostLikeArea");
+
+    if (oldMedia) oldMedia.replaceChildren();
+    if (oldLikeArea) oldLikeArea.replaceChildren();
+
+    // Display the tapped post immediately from the already-rendered feed cache.
+    // The fresh database result below will replace/update this preview.
+    const cachedPost = window.getCachedCommentsPost(postId);
+    if (cachedPost) {
+        window.currentPostOwnerId = cachedPost.user_id || null;
+        window.renderImmediateCommentsPost(cachedPost);
+    } else if (oldMedia) {
+        const loading = document.createElement("div");
+        loading.textContent = "Loading post…";
+        loading.style.cssText = "padding:24px;color:var(--screen-muted);text-align:center";
+        oldMedia.replaceChildren(loading);
+    }
 }
 
 // ==========================================  
@@ -13157,7 +13361,10 @@ if (!restoringExistingComments) {
         preview.style.display = "none";
     }
 
+    // A previous post may still have an in-flight request.
+    // Give this new comments session its own loading state.
     loadingComments = false;
+    loadingCommentsSession = myCommentsSession;
     commentsPage = 0;
     hasMoreComments = true;
 
@@ -13194,23 +13401,36 @@ if (window.currentVideo) {
 }  
 
 
+// Start the comments query immediately and in parallel with post details,
+// media authorization and view/like refreshes. This removes the old serial wait.
+const commentsLoadPromise = !restoringExistingComments
+    ? loadComments(postId)
+    : Promise.resolve(true);
+
 // ==========================================  
 // LOAD POST  
 // ==========================================
 
-const {
-data: { session }
-} = await supabase.auth.getSession();
+const [sessionResult, postResult] = await Promise.all([
+    supabase.auth.getSession(),
+    supabase.from("posts").select("*").eq("id", postId).single()
+]);
+const session = sessionResult?.data?.session || null;
+const post = postResult?.data || null;
+const postError = postResult?.error || null;
 
-const {  
-    data: post,  
-    error: postError  
-} = await supabase  
-    .from("posts")  
-    .select("*")  
-    .eq("id", postId)  
-    .single();  
+// A newer post may have been opened while authentication was resolving.
+if (myCommentsSession !== window.commentsSessionId) {
+    console.log("🛑 OLD COMMENTS POST LOAD ABORTED AFTER SESSION CHECK");
+    return;
+}
 
+// Do not let a slower request for an earlier post overwrite the
+// currently selected post's owner, media, likes, or comments.
+if (myCommentsSession !== window.commentsSessionId) {
+    console.log("🛑 STALE POST FETCH IGNORED:", postId);
+    return;
+}
 
 window.currentPostOwnerId =  
     post?.user_id || null;  
@@ -13232,7 +13452,17 @@ if (postError || !post) {
     console.error(  
         "❌ Could not load post:",  
         postError  
-    );  
+    );
+
+    if (myCommentsSession === window.commentsSessionId) {
+        const mediaArea = document.getElementById("commentMediaContent");
+        const likeArea = document.getElementById("commentPostLikeArea");
+        const commentsArea = document.getElementById("panelComments");
+
+        if (mediaArea) mediaArea.textContent = "This post could not be loaded.";
+        if (likeArea) likeArea.replaceChildren();
+        if (commentsArea) commentsArea.textContent = "Comments are unavailable because the post could not be loaded.";
+    }
 
     return;  
 }
@@ -13242,6 +13472,11 @@ if (post.file_url || post.media_url) {
     post.file_url = await window.getAuthorizedStorageUrl(
         "posts_media", post.file_url || post.media_url
     );
+
+    if (myCommentsSession !== window.commentsSessionId) {
+        console.log("🛑 STALE POST MEDIA RESOLUTION IGNORED:", postId);
+        return;
+    }
 }
 
 // ==========================================
@@ -13281,20 +13516,25 @@ if (postLikeArea) {
   viewCount.innerHTML = '<svg class="post-view-icon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false" style="display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.7"/></svg><span class="post-view-label">— views</span>';
   postLikeArea.replaceChildren(button, viewCount);
 
-  // Opening a post detail is also an eligible view. The database function
-  // enforces a 30-minute per-viewer/post session cooldown server-side.
+  // Analytics and authoritative like-state refreshes run in the background;
+  // they must never delay the first comments render.
+  const commentsPostId = String(post.id);
   if (typeof window.recordSocialAppPostView === "function") {
-    await window.recordSocialAppPostView(post.id);
+    Promise.resolve(window.recordSocialAppPostView(post.id)).catch(error =>
+      console.warn("Post view recording delayed:", error)
+    );
   }
   if (typeof window.refreshSocialAppPostViewCounts === "function") {
-    await window.refreshSocialAppPostViewCounts([post.id]);
+    Promise.resolve(window.refreshSocialAppPostViewCounts([post.id])).then(() => {
+      if (String(window.currentPostId) === commentsPostId) {
+        // View-count renderer updates the current post's visible count.
+      }
+    }).catch(error => console.warn("Post view count refresh delayed:", error));
   }
-
-  // The posts row can contain legacy likes/liked_by values. Immediately
-  // replace that initial display with the authoritative post_likes count
-  // and this viewer's own like state.
   if (typeof window.refreshPostLikeUI === "function") {
-    await window.refreshPostLikeUI(post.id, false);
+    Promise.resolve(window.refreshPostLikeUI(post.id, false)).catch(error =>
+      console.warn("Post like state refresh delayed:", error)
+    );
   }
 }
 
@@ -13379,13 +13619,19 @@ if (media) {
 // REMOVE OLD REALTIME CHANNEL  
 // ==========================================  
 
-if (commentsChannel) {  
+if (myCommentsSession !== window.commentsSessionId) {
+    return;
+}
 
-    await supabase.removeChannel(  
-        commentsChannel  
-    );  
+if (commentsChannel) {
+    const oldCommentsChannel = commentsChannel;
+    commentsChannel = null;
+    await supabase.removeChannel(oldCommentsChannel);
 
-}  
+    if (myCommentsSession !== window.commentsSessionId) {
+        return;
+    }
+}
 
 
 // ==========================================  
@@ -13606,9 +13852,7 @@ return;
 // ==========================================
 
 if (!restoringExistingComments) {
-
-    await loadComments(postId);
-
+    await commentsLoadPromise;
 }
 
 // =====================================================
@@ -13699,9 +13943,15 @@ async function loadComments(postId) {
     const mySession =
         window.commentsSessionId;
 
-    if (loadingComments) return;
+    if (
+        loadingComments &&
+        loadingCommentsSession === mySession
+    ) {
+        return;
+    }
 
     loadingComments = true;
+    loadingCommentsSession = mySession;
 
     try {
 
@@ -14387,7 +14637,11 @@ for (
 
     finally {
 
-        loadingComments = false;
+        // An older request must not clear the loading flag belonging
+        // to a newer comments session.
+        if (loadingCommentsSession === mySession) {
+            loadingComments = false;
+        }
 
     }
 
@@ -28035,6 +28289,23 @@ if (
     );
 
     history.back();
+
+    // history.back() changes the active screen asynchronously. Re-anchor the
+    // original post after each likely layout/transition boundary on Android.
+    if (window.commentsOpenedFrom === "home" && window.__commentsHomeScrollSnapshot) {
+        const restore = () => window.restoreCommentsHomePosition?.();
+        requestAnimationFrame(restore);
+        requestAnimationFrame(() => requestAnimationFrame(restore));
+        [60, 140, 260, 450, 700, 1000].forEach(delay => setTimeout(restore, delay));
+        setTimeout(() => {
+            // Keep the snapshot if another screen is still active; otherwise
+            // release it after Home has settled.
+            if (history.state?.appScreen === "app" ||
+                window.appNavigation?.current?.screen === "app") {
+                window.__commentsHomeScrollSnapshot = null;
+            }
+        }, 1250);
+    }
 
     return;
 }
@@ -43338,10 +43609,10 @@ function createCommentsScreen() {
     
     <!-- Top Media -->
 <div id="commentMedia" style="
-height:42vh;
+height:46vh;
 border-bottom-left-radius:24px;
 border-bottom-right-radius:24px;
-min-height:300px;
+min-height:320px;
 background:#000;
 display:flex;
 align-items:center;
@@ -60576,7 +60847,128 @@ https://instagram.com/yourname"></textarea>
   }
   const avatarHtml=avatar?'<a href="'+portfolioEscape(profileHref)+'"><img src="'+portfolioEscape(avatar)+'" alt="Open creator profile" style="width:88px;height:88px;border-radius:50%;object-fit:cover;margin-bottom:12px"></a>':'';
   const verified=profile.verified===true?'<span class="verified">✓ Verified</span>':'';
-  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style></head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
+  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style>
+<style id="comments-theme-final-consistent-fix">
+/* Comments screen uses the same saved app appearance as the rest of SocialApp. */
+:root {
+  --comments-accent: var(--sa-accent, #8a2be2);
+  --comments-bg: #ffffff;
+  --comments-surface: #ffffff;
+  --comments-card: #ffffff;
+  --comments-input: #f1f1f1;
+  --comments-border: #e1e1e1;
+  --comments-text: #171717;
+  --comments-muted: #707070;
+  --comments-shadow: 0 4px 14px rgba(0,0,0,.09);
+}
+body.dark {
+  --comments-bg: #0f0f0f;
+  --comments-surface: #151515;
+  --comments-card: #1b1b1b;
+  --comments-input: #242424;
+  --comments-border: #303030;
+  --comments-text: #f5f5f5;
+  --comments-muted: #a8a8a8;
+  --comments-shadow: 0 5px 18px rgba(0,0,0,.28);
+}
+#commentsScreen {
+  background: var(--comments-bg) !important;
+  color: var(--comments-text) !important;
+}
+#commentsScreen #commentPostLikeArea,
+#commentsScreen #commentsBody,
+#commentsScreen #commentsBody > div,
+#commentsScreen #panelComments,
+#commentsScreen #commentInputBar,
+#commentsScreen #commentFilters {
+  background-color: var(--comments-surface) !important;
+  color: var(--comments-text) !important;
+  border-color: var(--comments-border) !important;
+}
+/* Preserve black letterboxing behind media; it is part of the media viewer,
+   not the comments page theme. */
+#commentsScreen #commentMedia { background: #000 !important; }
+#commentsScreen #commentSearch,
+#commentsScreen #commentSort,
+#commentsScreen #panelInput,
+#commentsScreen #commentMediaBtn,
+#commentsScreen #voiceBtn {
+  background: var(--comments-input) !important;
+  color: var(--comments-text) !important;
+  border: 1px solid var(--comments-border) !important;
+}
+#commentsScreen input::placeholder,
+#commentsScreen textarea::placeholder,
+#commentsScreen #commentTypingIndicator,
+#commentsScreen .comment-time,
+#commentsScreen .commentTime {
+  color: var(--comments-muted) !important;
+  opacity: 1 !important;
+}
+#commentsScreen .commentFilter {
+  background: var(--comments-input) !important;
+  color: var(--comments-text) !important;
+  border: 1px solid var(--comments-border) !important;
+}
+#commentsScreen .commentFilter.active {
+  background: var(--comments-accent) !important;
+  color: #fff !important;
+  border-color: var(--comments-accent) !important;
+}
+/* The renderer currently gives comment cards a dark inline background.
+   Override it in both modes using the active app palette. */
+#commentsScreen #panelComments .commentItem,
+#commentsScreen #panelComments .commentCard,
+#commentsScreen #panelComments .replyCard {
+  background: var(--comments-card) !important;
+  color: var(--comments-text) !important;
+  border: 1px solid var(--comments-border) !important;
+  border-radius: var(--sa-card-radius, 20px) !important;
+  box-shadow: var(--comments-shadow) !important;
+}
+#commentsScreen #panelComments .commentItem :is(p,span,strong,b,small,div),
+#commentsScreen #panelComments .commentCard :is(p,span,strong,b,small,div),
+#commentsScreen #panelComments .replyCard :is(p,span,strong,b,small,div) {
+  color: inherit;
+}
+#commentsScreen #panelComments .commentItem [style*="color:#fff"],
+#commentsScreen #panelComments .commentItem [style*="color: white"],
+#commentsScreen #panelComments .commentItem [style*="color:white"],
+#commentsScreen #panelComments .commentCard [style*="color:#fff"],
+#commentsScreen #panelComments .commentCard [style*="color:white"],
+#commentsScreen #panelComments .replyCard [style*="color:white"] {
+  color: var(--comments-text) !important;
+}
+#commentsScreen #panelComments .commentItem [style*="color:#aaa"],
+#commentsScreen #panelComments .commentItem [style*="color:#888"],
+#commentsScreen #panelComments .commentCard [style*="color:#aaa"],
+#commentsScreen #panelComments .commentCard [style*="color:#888"] {
+  color: var(--comments-muted) !important;
+}
+#commentsScreen #commentInputBar { border-top: 1px solid var(--comments-border) !important; }
+#commentsScreen #commentPostLikeArea button:not([style*="background:#0095f6"]):not([style*="background: rgb(0, 149, 246)"]) {
+  color: var(--comments-text) !important;
+}
+#commentsScreen #panelPostBtn,
+#commentsScreen #commentPostBtn {
+  background: var(--comments-accent) !important;
+  color: #fff !important;
+  border-color: var(--comments-accent) !important;
+}
+/* Respect the app-wide rounded/square card preference. */
+body[data-sa-card-style="square"] #commentsScreen #panelComments .commentItem,
+body[data-sa-card-style="square"] #commentsScreen #panelComments .commentCard,
+body[data-sa-card-style="square"] #commentsScreen #panelComments .replyCard {
+  border-radius: 4px !important;
+}
+body[data-sa-card-style="rounded"] #commentsScreen #panelComments .commentItem,
+body[data-sa-card-style="rounded"] #commentsScreen #panelComments .commentCard,
+body[data-sa-card-style="rounded"] #commentsScreen #panelComments .replyCard {
+  border-radius: 20px !important;
+}
+</style>
+
+</head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
   const blob=new Blob([html],{type:'text/html;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='SocialApp-Creator-Portfolio.html';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2500);
   message('saPortfolioMessage','Portfolio exported. Images and smaller videos are embedded in the file; very large videos use a secure link that expires after 7 days.');
  }
