@@ -37790,18 +37790,25 @@ window.openFollowRequests = async function (
             // =============================================
 
             accept.onclick = async function () {
-
                 if (accept.disabled) return;
-
                 accept.disabled = true;
                 decline.disabled = true;
-
                 accept.innerHTML = "Accepting...";
 
-                await window.acceptFollowRequest(
-                    request.id,
-                    request.sender_id
-                );
+                try {
+                    const accepted = await window.acceptFollowRequest(request.id, request.sender_id);
+                    if (!accepted) {
+                        accept.disabled = false;
+                        decline.disabled = false;
+                        accept.innerHTML = "Accept";
+                    }
+                } catch (error) {
+                    console.error("ACCEPT REQUEST BUTTON ERROR:", error);
+                    alert(error?.message || "Could not accept this request.");
+                    accept.disabled = false;
+                    decline.disabled = false;
+                    accept.innerHTML = "Accept";
+                }
             };
 
             // =============================================
@@ -37953,125 +37960,90 @@ window.openFollowRequests = async function (
 };
 
 window.acceptFollowRequest = async function(requestId, senderId){
-
-    if(!session?.user){
+    if (!session?.user) {
         alert("Login first");
-        return;
+        return false;
+    }
+    if (!requestId || !senderId || String(senderId) === String(session.user.id)) {
+        alert("This follow request is invalid.");
+        return false;
     }
 
-    // ==========================================
-    // CREATE ACTUAL FOLLOW
-    // ==========================================
+    // Keep the core accept operation independent from optional UI refreshes.
+    const withTimeout = (promise, label, ms = 15000) => Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(label + " timed out. Please try again.")), ms))
+    ]);
 
-    // Avoid duplicate follow rows when the requester already follows me.
-    const { data: existingFollow, error: existingFollowError } = await supabase
-        .from("follows")
-        .select("id")
-        .eq("follower_id", senderId)
-        .eq("following_id", session.user.id)
-        .maybeSingle();
+    try {
+        const currentUserId = session.user.id;
 
-    if (existingFollowError) {
-        alert("Could not verify this follow request: " + existingFollowError.message);
-        return;
-    }
+        // Avoid duplicate follow rows when the requester already follows me.
+        const { data: existingFollow, error: existingFollowError } = await withTimeout(
+            supabase.from("follows").select("id")
+                .eq("follower_id", senderId)
+                .eq("following_id", currentUserId)
+                .maybeSingle(),
+            "Checking the existing follow"
+        );
+        if (existingFollowError) throw existingFollowError;
 
-    if (!existingFollow) {
-        const { error: followError } = await supabase
-            .from("follows")
-            .insert({ follower_id: senderId, following_id: session.user.id });
-
-        if (followError) {
-            console.error("❌ ACCEPT FOLLOW ERROR:", followError);
-            alert("Failed to accept request:\n\n" + followError.message);
-            return;
+        if (!existingFollow) {
+            const { error: followError } = await withTimeout(
+                supabase.from("follows").insert({
+                    follower_id: senderId,
+                    following_id: currentUserId
+                }),
+                "Creating the follow"
+            );
+            if (followError) throw followError;
         }
-    }
 
-
-    // ==========================================
-    // DELETE REQUEST
-    // ==========================================
-
-    const { error: deleteError } = await supabase
-        .from("follow_requests")
-        .delete()
-        .eq("id", requestId);
-
-    if(deleteError){
-
-        console.error(
-            "❌ DELETE REQUEST ERROR:",
-            deleteError
+        // Remove the request being accepted. The receiver is authorized to do this.
+        const { error: deleteError } = await withTimeout(
+            supabase.from("follow_requests").delete()
+                .eq("id", requestId)
+                .eq("receiver_id", currentUserId),
+            "Removing the accepted request"
         );
+        if (deleteError) throw deleteError;
 
-        alert(
-            "Follow accepted, but request could not be removed."
-        );
+        // Notification is important, but must not keep the Accept button spinning
+        // if the notification service is slow or unavailable.
+        Promise.resolve().then(async () => {
+            const { data: me } = await supabase.from("profiles")
+                .select("name, avatar_url")
+                .eq("id", currentUserId)
+                .maybeSingle();
 
-        return;
+            const { error: notificationError } = await supabase.from("notifications").insert({
+                user_id: senderId,
+                sender_id: currentUserId,
+                username: me?.name || "User",
+                avatar_url: me?.avatar_url || null,
+                type: "follow_accept",
+                message: "accepted your follow request",
+                read: false,
+                created_at: new Date().toISOString(),
+                last_time: new Date().toISOString()
+            });
+            if (notificationError) console.warn("Follow accepted, but notification failed:", notificationError);
+        }).catch(error => console.warn("Follow acceptance notification failed:", error));
+
+        alert("✅ Follow request accepted.");
+        openFollowRequests(false, window.currentFollowRequestsSource);
+
+        // Refresh follower lists in the background; do not block completion on UI refresh.
+        if (typeof window.loadFollowingUsers === "function") {
+            Promise.resolve().then(() => window.loadFollowingUsers())
+                .catch(error => console.warn("Following list refresh failed:", error));
+        }
+        return true;
+    } catch (error) {
+        console.error("❌ ACCEPT FOLLOW ERROR:", error);
+        alert("Could not accept follow request: " + (error?.message || String(error)));
+        return false;
     }
-
-    // Clear a reciprocal pending request so the relationship does not remain stale.
-    const { error: reciprocalRequestError } = await supabase
-        .from("follow_requests")
-        .delete()
-        .eq("sender_id", session.user.id)
-        .eq("receiver_id", senderId)
-        .eq("status", "pending");
-
-    if (reciprocalRequestError) {
-        console.warn("Could not clear reciprocal follow request:", reciprocalRequestError);
-    }
-
-
-    // ==========================================
-    // GET MY PROFILE
-    // ==========================================
-
-    const { data: me } = await supabase
-        .from("profiles")
-        .select("name, avatar_url")
-        .eq("id", session.user.id)
-        .single();
-
-
-    // ==========================================
-    // NOTIFY REQUESTER
-    // ==========================================
-
-    const { error: notificationError } = await supabase
-        .from("notifications")
-        .insert({
-            user_id: senderId,
-            sender_id: session.user.id,
-            username: me?.name || "User",
-            avatar_url: me?.avatar_url || null,
-            type: "follow_accept",
-            message: "accepted your follow request",
-            read: false,
-            created_at: new Date().toISOString(),
-            last_time: new Date().toISOString()
-        });
-
-
-    if(notificationError){
-
-        console.error(
-            "⚠️ ACCEPT NOTIFICATION ERROR:",
-            notificationError
-        );
-
-    }
-
-
-    alert("✅ Follow request accepted.");
-    
-    if (typeof window.loadFollowingUsers === "function") {
-    await window.loadFollowingUsers();
-}
-
-    openFollowRequests(false, window.currentFollowRequestsSource);
 };
 
 window.declineFollowRequest = async function(requestId){
