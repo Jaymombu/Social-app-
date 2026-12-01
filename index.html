@@ -4780,10 +4780,11 @@ body:not(.dark) #panelComments .commentCard [style*="color:#aaa"]{
   color:#666 !important;
 }
 
-/* Keep the actual post media area/player black when it needs letterboxing. */
+/* The video pixels remain unchanged, but the surrounding player canvas follows the active theme. */
 body:not(.dark) #commentsScreen #commentMedia,
+body:not(.dark) #commentsScreen #commentMediaContent,
 body:not(.dark) #commentsScreen #commentMedia video{
-  background:#000 !important;
+  background:var(--comments-bg,var(--screen-bg,var(--bg,#fff))) !important;
 }
 </style>
 
@@ -5761,6 +5762,40 @@ body[data-sa-card-style="rounded"] #commentsScreen #panelComments .commentItem,
 body[data-sa-card-style="rounded"] #commentsScreen #panelComments .commentCard,
 body[data-sa-card-style="rounded"] #commentsScreen #panelComments .replyCard {
   border-radius: 20px !important;
+}
+</style>
+<style id="comments-post-preview-media-alignment-fix">
+#commentsScreen #commentMedia,
+#commentsScreen #commentMediaContent {
+  width:100% !important;
+  box-sizing:border-box !important;
+  display:flex !important;
+  align-items:center !important;
+  justify-content:center !important;
+  min-width:0 !important;
+}
+#commentsScreen #commentMediaContent > video,
+#commentsScreen #commentMediaContent > img {
+  display:block !important;
+  width:100% !important;
+  height:auto !important;
+  max-height:48vh !important;
+  object-fit:contain !important;
+  margin:auto !important;
+}
+#commentsScreen #commentMediaContent > div {
+  max-width:680px;
+  margin:auto !important;
+  text-align:center !important;
+  overflow-wrap:anywhere !important;
+}
+</style>
+<style id="comments-video-background-theme-fix">
+/* Letterbox/player background follows SocialApp's active appearance. The video image itself is untouched. */
+#commentsScreen #commentMedia,
+#commentsScreen #commentMediaContent,
+#commentsScreen #commentMediaContent > video {
+  background-color: var(--comments-bg, var(--screen-bg, var(--bg, #000))) !important;
 }
 </style>
 </head>
@@ -13057,34 +13092,53 @@ window.renderImmediateCommentsPost = function (post) {
     const likeArea = document.getElementById("commentPostLikeArea");
     if (!media || !likeArea) return;
 
-    const mediaUrl = post.file_url || post.media_url || "";
-    const usableUrl = /^(https?:|data:|blob:)/i.test(String(mediaUrl));
+    window.renderCommentsPostMedia = function (post, target) {
+        const media = target || document.getElementById("commentMediaContent");
+        if (!media || !post) return;
+        const mediaUrl = String(post.file_url || post.media_url || post.media || "").trim();
+        const declaredType = String(post.media_type || post.type || "").toLowerCase();
+        const urlPath = mediaUrl.split("?")[0].toLowerCase();
+        const isVideo = declaredType.includes("video") || /\.(mp4|webm|mov|m4v|ogv)$/.test(urlPath);
+        const isImage = declaredType.includes("image") || /\.(jpg|jpeg|png|gif|webp|avif|heic)$/.test(urlPath);
+        const usableUrl = /^(https?:|data:|blob:)/i.test(mediaUrl);
+        media.replaceChildren();
+        media.style.width = "100%";
+        media.style.minWidth = "0";
+        media.style.boxSizing = "border-box";
+        media.style.display = "flex";
+        media.style.alignItems = "center";
+        media.style.justifyContent = "center";
+        media.style.padding = "12px";
+        media.style.overflow = "auto";
 
-    if (post.media_type === "image" && usableUrl) {
-        const img = document.createElement("img");
-        img.alt = "Post image";
-        img.src = mediaUrl;
-        img.style.cssText = "width:100%;max-height:440px;object-fit:contain;border-radius:18px;display:block";
-        media.replaceChildren(img);
-    } else if (post.media_type === "video" && usableUrl) {
-        const video = document.createElement("video");
-        video.src = mediaUrl;
-        video.controls = true;
-        video.playsInline = true;
-        video.preload = "metadata";
-        video.style.cssText = "width:100%;max-height:440px;object-fit:contain;border-radius:18px;display:block;background:#000";
-        media.replaceChildren(video);
-    } else if (post.content) {
-        const text = document.createElement("div");
-        text.textContent = post.content;
-        text.style.cssText = "width:100%;min-height:30vh;display:flex;justify-content:center;align-items:center;padding:30px;box-sizing:border-box;color:var(--screen-text);font-size:20px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;text-align:center";
-        media.replaceChildren(text);
-    } else {
-        const placeholder = document.createElement("div");
-        placeholder.textContent = "Loading post…";
-        placeholder.style.cssText = "padding:24px;color:var(--screen-muted);text-align:center";
-        media.replaceChildren(placeholder);
-    }
+        if (usableUrl && isVideo) {
+            const video = document.createElement("video");
+            video.src = mediaUrl;
+            video.controls = true;
+            video.playsInline = true;
+            video.preload = "metadata";
+            video.style.cssText = "display:block;width:100%;height:auto;max-height:48vh;min-height:180px;object-fit:contain;border-radius:14px;background:var(--comments-bg,var(--screen-bg,var(--bg,#000)));margin:auto";
+            media.appendChild(video);
+        } else if (usableUrl && isImage) {
+            const img = document.createElement("img");
+            img.alt = "Post image";
+            img.src = mediaUrl;
+            img.style.cssText = "display:block;width:100%;height:auto;max-height:48vh;object-fit:contain;border-radius:14px;margin:auto";
+            media.appendChild(img);
+        } else if (String(post.content || "").trim()) {
+            const text = document.createElement("div");
+            text.textContent = String(post.content);
+            text.style.cssText = "width:100%;max-width:680px;min-height:24vh;display:flex;justify-content:center;align-items:center;margin:auto;padding:28px 22px;box-sizing:border-box;color:var(--comments-text,var(--screen-text,var(--text,#171717)));font-size:clamp(17px,4.5vw,22px);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;text-align:center;border-radius:14px;background:var(--comments-surface,var(--screen-surface,var(--card,transparent)))";
+            media.appendChild(text);
+        } else {
+            const placeholder = document.createElement("div");
+            placeholder.textContent = "This post has no preview available.";
+            placeholder.style.cssText = "padding:24px;text-align:center;color:var(--comments-muted,var(--screen-muted,#888))";
+            media.appendChild(placeholder);
+        }
+    };
+
+    window.renderCommentsPostMedia(post);
 
     const likeButton = document.createElement("button");
     likeButton.className = "comments-post-like-btn";
@@ -13661,80 +13715,11 @@ if (postLikeArea) {
 }
 
 // ==========================================  
-// LOAD POST MEDIA  
-// ==========================================  
-
-const media =  
-    document.getElementById(  
-        "commentMediaContent"  
-    );  
-
-
-if (media) {  
-
-    if (post.media_type === "image") {  
-
-        media.innerHTML = `  
-            <img  
-                src="${post.file_url || post.media_url || ""}"  
-                style="  
-                    width:100%;  
-                    max-height:350px;  
-                    object-fit:contain;  
-                    border-radius:18px;  
-                    display:block;  
-                "  
-            >  
-        `;  
-
-    }  
-
-    else if (post.media_type === "video") {  
-
-        media.innerHTML = `  
-            <video  
-                src="${post.file_url || post.media_url || ""}"  
-                controls  
-                playsinline  
-                preload="metadata"  
-                style="  
-                    width:100%;  
-                    max-height:350px;  
-                    object-fit:contain;  
-                    border-radius:18px;  
-                    display:block;  
-                    background:#000;  
-                "  
-            ></video>  
-        `;  
-
-    }  
-
-    else {  
-
-        media.innerHTML = `  
-            <div style="  
-                width:100%;  
-                min-height:40vh;  
-                display:flex;  
-                justify-content:center;  
-                align-items:center;  
-                padding:30px;  
-                box-sizing:border-box;  
-                color:white;  
-                font-size:22px;  
-                line-height:1.5;  
-                white-space:pre-wrap;  
-                word-break:break-word;  
-                text-align:center;  
-            ">  
-                ${escapeHtml(post.content || "No text")}  
-            </div>  
-        `;  
-
-    }  
-
-}  
+// Render the authoritative post using the same media renderer as the instant cache.
+// This keeps image, video and text-only posts consistent.
+if (typeof window.renderCommentsPostMedia === "function") {
+    window.renderCommentsPostMedia(post);
+}
 
 
 // ==========================================  
