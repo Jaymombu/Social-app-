@@ -22576,12 +22576,18 @@ window.toggleVoice = function (id) {
             // -----------------------------------------
 
             if (time) {
+                // Before the first play, show the full recording length.
+                // During playback (and when paused), show elapsed time from
+                // 0:00 upward. The ended handler restores the full duration.
+                const hasStarted =
+                    audio.dataset.voiceHasStarted === "true";
+
+                const displayTime = hasStarted
+                    ? current
+                    : duration;
 
                 time.textContent =
-                    window.formatVoiceTime(
-                        current
-                    );
-
+                    window.formatVoiceTime(displayTime);
             }
 
 
@@ -22665,6 +22671,7 @@ window.toggleVoice = function (id) {
 
 
                 otherAudio.pause();
+                otherAudio.dataset.voiceHasStarted = "false";
 
                 try {
                     otherAudio.currentTime = 0;
@@ -22851,17 +22858,28 @@ window.toggleVoice = function (id) {
         }
 
 
+        // Switch the label to elapsed time at the start of every playback.
+        // Resetting a completed recording therefore starts again at 0:00.
+        if (audio.ended) {
+            audio.dataset.voiceHasStarted = "false";
+        }
+        audio.dataset.voiceHasStarted = "true";
+        updateUI();
+
         (async function () {
             try {
                 // voice-notes is a PRIVATE Supabase bucket. Convert the
                 // stored public-style URL/path into a fresh authorized URL
                 // before asking the browser/WebView to play it.
                 const storedVoiceSource =
-                    audio.getAttribute("src") ||
                     audio.dataset.storageValue ||
+                    audio.getAttribute("src") ||
                     "";
 
+                // The comments-open preloader may already have created a
+                // signed URL. Reuse it so tapping Play starts immediately.
                 const authorizedVoiceUrl =
+                    audio.dataset.authorizedVoiceUrl ||
                     await window.getAuthorizedStorageUrl(
                         "voice-notes",
                         storedVoiceSource,
@@ -22896,6 +22914,8 @@ window.toggleVoice = function (id) {
                     startCommentVoiceElapsedClock();
 
             } catch (error) {
+                audio.dataset.voiceHasStarted = "false";
+                updateUI();
                 console.error(
                     "❌ Voice playback error:",
                     error
@@ -22963,10 +22983,9 @@ window.toggleVoice = function (id) {
 
                 if (time) {
 
+                    // After playback, return to showing the full recording length.
                     time.textContent =
-                        window.formatVoiceTime(
-                            duration
-                        );
+                        window.formatVoiceTime(duration);
 
                 }
 
@@ -23722,8 +23741,46 @@ window.initVoiceCommentWaveforms = function () {
                 waveform.dataset.duration =
                     String(safeDuration);
 
+                // Display the complete duration as soon as comments open.
+                const timeLabel = document.getElementById(
+                    "voiceTime-" + id
+                );
+                if (timeLabel && typeof window.formatVoiceTime === "function") {
+                    timeLabel.textContent = window.formatVoiceTime(safeDuration);
+                }
             }
 
+            // Warm the private audio URL in the background. This does not
+            // block the comments panel; it prepares the signed URL and asks
+            // the browser to fetch metadata before the user taps Play.
+            if (audio.dataset.voiceWarmStarted !== "true") {
+                audio.dataset.voiceWarmStarted = "true";
+                (async function () {
+                    try {
+                        const source =
+                            audio.dataset.storageValue ||
+                            audio.getAttribute("src") ||
+                            "";
+                        if (!source || typeof window.getAuthorizedStorageUrl !== "function") {
+                            return;
+                        }
+                        const signedUrl = audio.dataset.authorizedVoiceUrl ||
+                            await window.getAuthorizedStorageUrl("voice-notes", source, 3600);
+                        if (!signedUrl) {
+                            audio.dataset.voiceWarmStarted = "false";
+                            return;
+                        }
+                        audio.dataset.authorizedVoiceUrl = signedUrl;
+                        if (audio.src !== signedUrl) {
+                            audio.src = signedUrl;
+                            audio.load();
+                        }
+                    } catch (error) {
+                        audio.dataset.voiceWarmStarted = "false";
+                        console.warn("Voice comment background preload skipped:", error);
+                    }
+                })();
+            }
 
             // =================================================
             // CREATE WAVEFORM ONLY ONCE
