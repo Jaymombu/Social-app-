@@ -23750,6 +23750,56 @@ window.initVoiceCommentWaveforms = function () {
                 }
             }
 
+            // Keep the visible time label synchronized with the actual
+            // media duration as soon as the private audio metadata arrives.
+            // The database duration is only an early fallback; audio.duration
+            // becomes authoritative after loadedmetadata/durationchange.
+            const timeLabel = document.getElementById("voiceTime-" + id);
+
+            const showVoiceDuration = function () {
+                const actualDuration = Number(audio.duration);
+                const fallbackDuration = Number(
+                    audio.dataset.databaseDuration ||
+                    player.dataset.voiceDuration ||
+                    0
+                );
+
+                const durationToShow =
+                    Number.isFinite(actualDuration) &&
+                    actualDuration > 0 &&
+                    actualDuration !== Infinity
+                        ? actualDuration
+                        : fallbackDuration;
+
+                if (
+                    timeLabel &&
+                    typeof window.formatVoiceTime === "function" &&
+                    audio.dataset.voiceHasStarted !== "true" &&
+                    Number.isFinite(durationToShow) &&
+                    durationToShow > 0
+                ) {
+                    timeLabel.textContent =
+                        window.formatVoiceTime(durationToShow);
+                }
+
+                if (Number.isFinite(actualDuration) && actualDuration > 0) {
+                    player.dataset.voiceDuration = String(actualDuration);
+                    audio.dataset.databaseDuration = String(actualDuration);
+                    audio.dataset.duration = String(actualDuration);
+                    waveform.dataset.duration = String(actualDuration);
+                }
+            };
+
+            if (audio.dataset.voiceDurationEventsBound !== "true") {
+                audio.dataset.voiceDurationEventsBound = "true";
+                audio.addEventListener("loadedmetadata", showVoiceDuration);
+                audio.addEventListener("durationchange", showVoiceDuration);
+                audio.addEventListener("loadeddata", showVoiceDuration);
+            }
+
+            // If metadata was already cached by the browser, update the label now.
+            showVoiceDuration();
+
             // Warm the private audio URL in the background. This does not
             // block the comments panel; it prepares the signed URL and asks
             // the browser to fetch metadata before the user taps Play.
