@@ -20356,13 +20356,9 @@ window.startCommentVoiceRecording = async function () {
 window.showVoiceDebug("REQUESTING MICROPHONE...");
 
         const stream =
-            await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true
-                }
-            });
+    await navigator.mediaDevices.getUserMedia({
+        audio: true
+    });
 
 window.commentVoiceStream = stream;
 
@@ -20514,22 +20510,24 @@ window.commentVoiceStream = stream;
         // =================================================
 
         recorder.onerror =
-            function (event) {
+    function (event) {
 
-                console.error(
-                    "❌ MediaRecorder error:",
-                    event
-                );
-                
-                window.showVoiceDebug(
-    "MICROPHONE ERROR: " +
-    error.name + "\n" +
-    error.message
-);
+        console.error(
+            "❌ MediaRecorder error:",
+            event
+        );
 
-            };
+        const recorderError =
+            event.error || new Error("Unknown recorder error");
 
+        window.showVoiceDebug(
+            "RECORDER ERROR: " +
+            recorderError.name + "\n" +
+            recorderError.message
+        );
 
+    };
+            
         // =================================================
         // STOP
         // =================================================
@@ -20866,6 +20864,12 @@ window.commentVoiceStream = stream;
             error
         );
 
+    window.showVoiceDebug(
+        "MICROPHONE START FAILED:\n" +
+        (error.name || "Error") +
+        "\n" +
+        (error.message || "No error details available")
+    );
 
         if (
             window.commentVoiceStream
