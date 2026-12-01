@@ -5798,6 +5798,37 @@ body[data-sa-card-style="rounded"] #commentsScreen #panelComments .replyCard {
   background-color: var(--comments-bg, var(--screen-bg, var(--bg, #000))) !important;
 }
 </style>
+
+<style id="socialAppVoiceWaveFullWidthAndLiveProgress">
+/* Spread all waveform bars across the entire available track. */
+.commentVoice .voiceWaveform {
+    display: grid !important;
+    grid-template-columns: repeat(28, minmax(0, 1fr)) !important;
+    align-items: center !important;
+    gap: 2px !important;
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    height: 38px !important;
+    overflow: hidden !important;
+    box-sizing: border-box !important;
+}
+.commentVoice .voiceWaveform .voiceWaveBar {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    justify-self: stretch !important;
+    align-self: center !important;
+    height: var(--wave-height) !important;
+    border-radius: 999px !important;
+    box-sizing: border-box !important;
+}
+.commentVoice .voiceWaveform .voiceWaveBar.played {
+    background: #0095f6 !important;
+}
+</style>
+
 </head>
 <body class="dark">
   
@@ -20089,21 +20120,34 @@ window.getAuthoritativeVoiceDuration = function (id) {
 
 
     // =================================================
-    // DATABASE DURATION
+    // REAL MEDIA DURATION (PRIMARY SOURCE)
+    // The database duration is only a fallback. The audio
+    // element's duration is the timeline actually played
+    // by Android WebView / Chrome.
+    // =================================================
+
+    const browserDuration = Number(audio.duration);
+
+    if (
+        Number.isFinite(browserDuration) &&
+        browserDuration > 0 &&
+        browserDuration !== Infinity
+    ) {
+        return browserDuration;
+    }
+
+
+    // =================================================
+    // DATABASE DURATION (FALLBACK UNTIL METADATA LOADS)
     // =================================================
 
     const playerDuration =
         player
-            ? Number(
-                player.dataset.voiceDuration
-            )
+            ? Number(player.dataset.voiceDuration)
             : 0;
 
-
     const databaseDuration =
-        Number(
-            audio.dataset.databaseDuration
-        );
+        Number(audio.dataset.databaseDuration);
 
 
     // =================================================
@@ -20126,26 +20170,6 @@ window.getAuthoritativeVoiceDuration = function (id) {
     ) {
 
         return databaseDuration;
-
-    }
-
-
-    // =================================================
-    // BROWSER DURATION
-    // FALLBACK ONLY
-    // =================================================
-
-    const browserDuration =
-        Number(audio.duration);
-
-
-    if (
-        Number.isFinite(browserDuration) &&
-        browserDuration > 0 &&
-        browserDuration !== Infinity
-    ) {
-
-        return browserDuration;
 
     }
 
@@ -22507,6 +22531,15 @@ window.toggleVoice = function (id) {
     const updateUI =
         function () {
 
+            const liveDuration =
+                typeof window.getAuthoritativeVoiceDuration === "function"
+                    ? Number(window.getAuthoritativeVoiceDuration(id))
+                    : Number(audio.duration);
+
+            if (Number.isFinite(liveDuration) && liveDuration > 0) {
+                duration = liveDuration;
+            }
+
             let current =
                 Number(
                     audio.currentTime
@@ -22755,6 +22788,29 @@ window.toggleVoice = function (id) {
         updateUI;
 
 
+    // Android WebView may not dispatch timeupdate often enough.
+    // Poll currentTime only while this audio is actively playing.
+    const stopCommentVoiceElapsedClock = function () {
+        if (audio.__commentVoiceElapsedClock) {
+            clearInterval(audio.__commentVoiceElapsedClock);
+            audio.__commentVoiceElapsedClock = null;
+        }
+    };
+
+    const startCommentVoiceElapsedClock = function () {
+        stopCommentVoiceElapsedClock();
+        updateUI();
+        audio.__commentVoiceElapsedClock = setInterval(function () {
+            if (audio.paused || audio.ended) {
+                stopCommentVoiceElapsedClock();
+                updateUI();
+                return;
+            }
+            updateUI();
+        }, 250);
+    };
+
+
     audio.onseeked =
         updateUI;
 
@@ -22795,9 +22851,33 @@ window.toggleVoice = function (id) {
         }
 
 
-        audio.play()
-            .then(
-                function () {
+        (async function () {
+            try {
+                // voice-notes is a PRIVATE Supabase bucket. Convert the
+                // stored public-style URL/path into a fresh authorized URL
+                // before asking the browser/WebView to play it.
+                const storedVoiceSource =
+                    audio.getAttribute("src") ||
+                    audio.dataset.storageValue ||
+                    "";
+
+                const authorizedVoiceUrl =
+                    await window.getAuthorizedStorageUrl(
+                        "voice-notes",
+                        storedVoiceSource,
+                        3600
+                    );
+
+                if (!authorizedVoiceUrl) {
+                    throw new Error("Could not authorize this voice comment audio URL.");
+                }
+
+                if (audio.src !== authorizedVoiceUrl) {
+                    audio.src = authorizedVoiceUrl;
+                    audio.load();
+                }
+
+                await audio.play();
 
                     btn.innerHTML =
                         `<svg class="voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>`;
@@ -22813,19 +22893,20 @@ window.toggleVoice = function (id) {
 
 
                     updateUI();
+                    startCommentVoiceElapsedClock();
 
+            } catch (error) {
+                console.error(
+                    "❌ Voice playback error:",
+                    error
+                );
+                if (typeof showToast === "function") {
+                    showToast("Couldn't play this voice comment. Please check your connection and try again.");
                 }
-            )
-            .catch(
-                function (error) {
-
-                    console.error(
-                        "❌ Voice playback error:",
-                        error
-                    );
-
-                }
-            );
+                btn.innerHTML =
+                    `<svg class="voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></svg>`;
+            }
+        })();
 
     }
 
@@ -22837,6 +22918,7 @@ window.toggleVoice = function (id) {
     else {
 
         audio.pause();
+        stopCommentVoiceElapsedClock();
 
 
         btn.innerHTML =
@@ -22863,6 +22945,13 @@ window.toggleVoice = function (id) {
 
     audio.onended =
         function () {
+
+            stopCommentVoiceElapsedClock();
+
+            const finalMediaDuration = Number(audio.duration);
+            if (Number.isFinite(finalMediaDuration) && finalMediaDuration > 0) {
+                duration = finalMediaDuration;
+            }
 
             console.log(
                 "✅ VOICE PLAYBACK FINISHED:",
