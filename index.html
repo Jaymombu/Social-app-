@@ -20353,6 +20353,8 @@ window.startCommentVoiceRecording = async function () {
         // REQUEST MICROPHONE
         // =================================================
 
+window.showVoiceDebug("REQUESTING MICROPHONE...");
+
         const stream =
             await navigator.mediaDevices.getUserMedia({
                 audio: {
@@ -20362,6 +20364,7 @@ window.startCommentVoiceRecording = async function () {
                 }
             });
 
+window.commentVoiceStream = stream;
 
         window.commentVoiceStream = stream;
 
@@ -20517,6 +20520,12 @@ window.startCommentVoiceRecording = async function () {
                     "❌ MediaRecorder error:",
                     event
                 );
+                
+                window.showVoiceDebug(
+    "MICROPHONE ERROR: " +
+    error.name + "\n" +
+    error.message
+);
 
             };
 
