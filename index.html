@@ -27578,18 +27578,19 @@ async function hideComment(commentId) {
             return false;
         }
 
-        let postOwnerId = window.currentPostOwnerId;
-        if (!postOwnerId || String(postOwnerId) !== String(session.user.id)) {
-            const { data: post, error: postError } = await supabase
-                .from("posts")
-                .select("user_id")
-                .eq("id", target.post_id)
-                .maybeSingle();
-            if (postError) throw postError;
-            postOwnerId = post?.user_id || null;
-        }
-        if (String(postOwnerId || "") !== String(session.user.id)) {
-            showToast("Only the post owner can hide comments.");
+        // Authorize the actual post owner or the verified SocialApp admin.
+        const isAdmin = typeof window.isAdmin === "function"
+            ? (await window.isAdmin(true)) === true
+            : false;
+        const { data: post, error: postError } = await supabase
+            .from("posts")
+            .select("user_id")
+            .eq("id", target.post_id)
+            .maybeSingle();
+        if (postError) throw postError;
+        const isPostOwner = String(post?.user_id || "") === String(session.user.id);
+        if (!isAdmin && !isPostOwner) {
+            showToast("Only the post owner or an admin can hide comments.");
             return false;
         }
 
@@ -27599,13 +27600,14 @@ async function hideComment(commentId) {
             return true;
         }
 
-        const { data: updated, error: updateError } = await supabase
-            .from("comments")
-            .update({ hidden: true })
-            .eq("id", exactId)
-            .select("id,hidden,parent_id")
-            .maybeSingle();
+        const { data: moderationResult, error: updateError } = await supabase
+            .rpc("set_comment_hidden", { p_comment_id: exactId, p_hidden: true });
         if (updateError) throw updateError;
+        const updated = moderationResult?.success ? {
+            id: exactId,
+            hidden: moderationResult.hidden,
+            parent_id: moderationResult.parent_id
+        } : null;
         if (!updated || updated.hidden !== true) {
             console.error("Comment hide returned no updated row:", { commentId: exactId, updated });
             showToast("The comment was not hidden. Check your comment permissions and try again.");
@@ -27666,28 +27668,29 @@ async function unhideComment(commentId) {
             return false;
         }
 
-        let postOwnerId = window.currentPostOwnerId;
-        if (!postOwnerId || String(postOwnerId) !== String(session.user.id)) {
-            const { data: post, error: postError } = await supabase
-                .from("posts")
-                .select("user_id")
-                .eq("id", target.post_id)
-                .maybeSingle();
-            if (postError) throw postError;
-            postOwnerId = post?.user_id || null;
-        }
-        if (String(postOwnerId || "") !== String(session.user.id)) {
-            showToast("Only the post owner can unhide comments.");
+        // Authorize the actual post owner or the verified SocialApp admin.
+        const isAdmin = typeof window.isAdmin === "function"
+            ? (await window.isAdmin(true)) === true
+            : false;
+        const { data: post, error: postError } = await supabase
+            .from("posts")
+            .select("user_id")
+            .eq("id", target.post_id)
+            .maybeSingle();
+        if (postError) throw postError;
+        const isPostOwner = String(post?.user_id || "") === String(session.user.id);
+        if (!isAdmin && !isPostOwner) {
+            showToast("Only the post owner or an admin can unhide comments.");
             return false;
         }
 
-        const { data: updated, error: updateError } = await supabase
-            .from("comments")
-            .update({ hidden: false })
-            .eq("id", exactId)
-            .select("id,hidden")
-            .maybeSingle();
+        const { data: moderationResult, error: updateError } = await supabase
+            .rpc("set_comment_hidden", { p_comment_id: exactId, p_hidden: false });
         if (updateError) throw updateError;
+        const updated = moderationResult?.success ? {
+            id: exactId,
+            hidden: moderationResult.hidden
+        } : null;
         if (!updated || updated.hidden !== false) {
             console.error("Comment unhide returned no updated row:", { commentId: exactId, updated });
             showToast("The comment was not restored. Check your comment permissions and try again.");
