@@ -27552,65 +27552,161 @@ async function pinComment(commentId) {
 
 async function hideComment(commentId) {
 
-    const {
-        data: { session }
-    } = await supabase.auth.getSession();
-
-    if (!session) return;
-
-    if (session.user.id !== window.currentPostOwnerId) {
-        showToast("Only the post owner can hide comments.");
-        return;
+    const exactId = String(commentId || "").trim();
+    if (!exactId || exactId === "undefined" || exactId === "null") {
+        showToast("Could not identify this comment.");
+        return false;
     }
 
-    const { error } = await supabase
-        .from("comments")
-        .update({
-            hidden: true
-        })
-        .eq("id", commentId);
+    try {
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (!session?.user?.id) {
+            showToast("Please log in to hide comments.");
+            return false;
+        }
 
-    if (error) {
-        console.log(error);
-        return;
+        // Confirm the target exists and that the signed-in user owns the post.
+        const { data: target, error: targetError } = await supabase
+            .from("comments")
+            .select("id,post_id,hidden")
+            .eq("id", exactId)
+            .maybeSingle();
+        if (targetError) throw targetError;
+        if (!target) {
+            showToast("This comment could not be found. Refresh and try again.");
+            return false;
+        }
+
+        let postOwnerId = window.currentPostOwnerId;
+        if (!postOwnerId || String(postOwnerId) !== String(session.user.id)) {
+            const { data: post, error: postError } = await supabase
+                .from("posts")
+                .select("user_id")
+                .eq("id", target.post_id)
+                .maybeSingle();
+            if (postError) throw postError;
+            postOwnerId = post?.user_id || null;
+        }
+        if (String(postOwnerId || "") !== String(session.user.id)) {
+            showToast("Only the post owner can hide comments.");
+            return false;
+        }
+
+        if (target.hidden === true) {
+            showToast("This comment is already hidden.");
+            closeCommentMenu();
+            return true;
+        }
+
+        const { data: updated, error: updateError } = await supabase
+            .from("comments")
+            .update({ hidden: true })
+            .eq("id", exactId)
+            .select("id,hidden,parent_id")
+            .maybeSingle();
+        if (updateError) throw updateError;
+        if (!updated || updated.hidden !== true) {
+            console.error("Comment hide returned no updated row:", { commentId: exactId, updated });
+            showToast("The comment was not hidden. Check your comment permissions and try again.");
+            return false;
+        }
+
+        commentsPage = 0;
+        hasMoreComments = true;
+        loadingComments = false;
+
+        // Remove only the selected comment element; preserve any child replies.
+        const element = document.getElementById("comment-" + exactId);
+        if (element) {
+            element.style.transition = "opacity .25s ease, transform .25s ease";
+            element.style.opacity = "0";
+            element.style.transform = "translateX(-20px)";
+            setTimeout(() => element.remove(), 250);
+        }
+
+        if (updated.parent_id && typeof updateReplyCount === "function") {
+            await updateReplyCount(updated.parent_id);
+        }
+        closeCommentMenu();
+        showToast("Comment hidden.");
+        return true;
+
+    } catch (error) {
+        console.error("Failed to hide comment:", error);
+        showToast(error?.message || "Could not hide comment. Please try again.");
+        return false;
     }
-
-    commentsPage = 0;
-    hasMoreComments = true;
-    loadingComments = false;
-
-    document.getElementById("comment-" + commentId)?.remove();
-
-    closeCommentMenu();
 }
 
 async function unhideComment(commentId) {
 
-    const {
-        data: { session }
-    } = await supabase.auth.getSession();
-
-    if (!session) return;
-
-    if (session.user.id !== window.currentPostOwnerId) {
-        showToast("Only the post owner can unhide comments.");
-        return;
+    const exactId = String(commentId || "").trim();
+    if (!exactId || exactId === "undefined" || exactId === "null") {
+        showToast("Could not identify this comment.");
+        return false;
     }
 
-    await supabase
-        .from("comments")
-        .update({
-            hidden: false
-        })
-        .eq("id", commentId);
+    try {
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (!session?.user?.id) {
+            showToast("Please log in to unhide comments.");
+            return false;
+        }
 
-    commentsPage = 0;
-    hasMoreComments = true;
-    loadingComments = false;
+        const { data: target, error: targetError } = await supabase
+            .from("comments")
+            .select("id,post_id,hidden")
+            .eq("id", exactId)
+            .maybeSingle();
+        if (targetError) throw targetError;
+        if (!target) {
+            showToast("This comment could not be found.");
+            return false;
+        }
 
-    loadComments(currentPostId);
+        let postOwnerId = window.currentPostOwnerId;
+        if (!postOwnerId || String(postOwnerId) !== String(session.user.id)) {
+            const { data: post, error: postError } = await supabase
+                .from("posts")
+                .select("user_id")
+                .eq("id", target.post_id)
+                .maybeSingle();
+            if (postError) throw postError;
+            postOwnerId = post?.user_id || null;
+        }
+        if (String(postOwnerId || "") !== String(session.user.id)) {
+            showToast("Only the post owner can unhide comments.");
+            return false;
+        }
 
-    closeCommentMenu();
+        const { data: updated, error: updateError } = await supabase
+            .from("comments")
+            .update({ hidden: false })
+            .eq("id", exactId)
+            .select("id,hidden")
+            .maybeSingle();
+        if (updateError) throw updateError;
+        if (!updated || updated.hidden !== false) {
+            console.error("Comment unhide returned no updated row:", { commentId: exactId, updated });
+            showToast("The comment was not restored. Check your comment permissions and try again.");
+            return false;
+        }
+
+        commentsPage = 0;
+        hasMoreComments = true;
+        loadingComments = false;
+        await loadComments(currentPostId);
+        closeCommentMenu();
+        showToast("Comment restored.");
+        return true;
+
+    } catch (error) {
+        console.error("Failed to unhide comment:", error);
+        showToast(error?.message || "Could not restore comment. Please try again.");
+        return false;
+    }
 }
 
 async function reportComment(commentId) {
@@ -60133,11 +60229,12 @@ https://instagram.com/yourname"></textarea>
   const now=Date.now(),lookback=now-90*24*60*60*1000,week=7*24*60*60*1000;
   const eventsByPost=new Map();
   for(const event of (engagementEvents||[])){
-   // Count the original engagement action, not its later removal.
-   if(event.event_action && event.event_action!=='engaged')continue;
+   // Keep both engagement and removal events so the first-week total is a
+   // net count as it stood at the end of that seven-day measurement window.
    const key=String(event.post_id);if(!eventsByPost.has(key))eventsByPost.set(key,[]);
    const stamp=new Date(event.occurred_at||event.created_at||'').getTime();
-   if(Number.isFinite(stamp))eventsByPost.get(key).push(stamp);
+   const delta=event.event_action==='removed'?-1:1;
+   if(Number.isFinite(stamp))eventsByPost.get(key).push({stamp,delta});
   }
   const mature=[];
   for(const post of (posts||[])){
@@ -60145,7 +60242,9 @@ https://instagram.com/yourname"></textarea>
    const published=new Date(post.created_at||'').getTime();
    if(!Number.isFinite(published)||published<lookback||published+week>now)continue;
    const end=published+week;
-   const interactions=(eventsByPost.get(String(post.id))||[]).filter(t=>t>=published&&t<end).length;
+   const interactions=Math.max(0,(eventsByPost.get(String(post.id))||[])
+    .filter(e=>e.stamp>=published&&e.stamp<end)
+    .reduce((sum,e)=>sum+e.delta,0));
    const date=new Date(published);
    mature.push({day:date.getDay(),hour:date.getHours(),interactions,published});
   }
