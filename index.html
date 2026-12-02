@@ -5798,37 +5798,6 @@ body[data-sa-card-style="rounded"] #commentsScreen #panelComments .replyCard {
   background-color: var(--comments-bg, var(--screen-bg, var(--bg, #000))) !important;
 }
 </style>
-
-<style id="socialAppVoiceWaveFullWidthAndLiveProgress">
-/* Spread all waveform bars across the entire available track. */
-.commentVoice .voiceWaveform {
-    display: grid !important;
-    grid-template-columns: repeat(28, minmax(0, 1fr)) !important;
-    align-items: center !important;
-    gap: 2px !important;
-    flex: 1 1 auto !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    height: 38px !important;
-    overflow: hidden !important;
-    box-sizing: border-box !important;
-}
-.commentVoice .voiceWaveform .voiceWaveBar {
-    display: block !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: none !important;
-    justify-self: stretch !important;
-    align-self: center !important;
-    height: var(--wave-height) !important;
-    border-radius: 999px !important;
-    box-sizing: border-box !important;
-}
-.commentVoice .voiceWaveform .voiceWaveBar.played {
-    background: #0095f6 !important;
-}
-</style>
-
 </head>
 <body class="dark">
   
@@ -11130,10 +11099,9 @@ console.log("Rendering:", post.id);
     ? `<span class="socialapp-premium-post-badge" aria-label="Premium post" title="Premium post" style="display:inline-flex;align-items:center;gap:5px;margin-top:5px;padding:4px 9px;border-radius:999px;background:linear-gradient(135deg,#8a2be2,#5b16a8);border:1px solid rgba(210,170,255,.7);color:#fff;font-size:11px;font-weight:800;letter-spacing:.45px;box-shadow:0 2px 8px rgba(138,43,226,.25);"><span aria-hidden="true">👑</span> PREMIUM</span>`
     : "";
 
-  const postDate = parseSocialTimestamp(post.created_at);
-  const time = Number.isNaN(postDate.getTime())
-    ? "Time unavailable"
-    : postDate.toLocaleString();
+  const time =
+    new Date(post.created_at)
+      .toLocaleString();
 
 /* ==========================================
    ALWAYS USE CURRENT PROFILE DATA
@@ -13284,6 +13252,12 @@ if (window.restoringCommentsFromNavigation === true) {
 const myCommentsSession =  
     ++window.commentsSessionId;  
 
+// Stop any poll left by a previous comments screen before opening another post.
+if (window.__socialAppCommentsPollTimer) {
+    clearInterval(window.__socialAppCommentsPollTimer);
+    window.__socialAppCommentsPollTimer = null;
+}
+
 const restoringExistingComments =
     window.restoringCommentsFromNavigation === true &&
     addHistory !== true;
@@ -13521,22 +13495,16 @@ panelInput.placeholder =
 const container =
     document.getElementById("panelComments");
 
-// A comments screen can be reused when returning from a profile. Reuse it
-// only when it still belongs to the same post; otherwise old post comments
-// must be removed before any new request or render can occur.
-const commentsPostChanged = !!(
+if (
     container &&
-    String(container.dataset.postId || "") !== String(postId)
-);
-
-if (container && (!restoringExistingComments || commentsPostChanged)) {
-    container.dataset.postId = String(postId);
+    !restoringExistingComments
+) {
     container.innerHTML = '<div class="comments-loading-state" style="padding:24px;text-align:center;color:#aaa;">Loading comments...</div>';
 }
 
 // Never leave the previous post's preview or like controls visible
 // while the newly selected post is being fetched.
-if (!restoringExistingComments || commentsPostChanged) {
+if (!restoringExistingComments) {
     const oldMedia = document.getElementById("commentMediaContent");
     const oldLikeArea = document.getElementById("commentPostLikeArea");
 
@@ -13561,7 +13529,7 @@ if (!restoringExistingComments || commentsPostChanged) {
 // RESET COMMENT STATE  
 // ==========================================  
 
-if (!restoringExistingComments || commentsPostChanged) {
+if (!restoringExistingComments) {
 
     replyingToComment = null;
     replyingToUserId = null;
@@ -13617,7 +13585,7 @@ if (window.currentVideo) {
 
 // Start the comments query immediately and in parallel with post details,
 // media authorization and view/like refreshes. This removes the old serial wait.
-const commentsLoadPromise = (!restoringExistingComments || commentsPostChanged)
+const commentsLoadPromise = !restoringExistingComments
     ? loadComments(postId)
     : Promise.resolve(true);
 
@@ -13783,220 +13751,169 @@ if (commentsChannel) {
 // COMMENTS REALTIME  
 // ==========================================  
 
-commentsChannel =  
-    supabase  
-        .channel("comments-" + postId)  
+const liveCommentsPostId = String(postId);
+const liveCommentsSessionId = myCommentsSession;
+const isLiveCommentsSession = () => {
+    const screen = document.getElementById("commentsScreen");
+    return liveCommentsSessionId === window.commentsSessionId &&
+        String(window.currentPostId || "") === liveCommentsPostId &&
+        !!screen &&
+        screen.style.display !== "none" &&
+        screen.style.visibility !== "hidden" &&
+        screen.style.pointerEvents !== "none";
+};
 
+commentsChannel = supabase
+    .channel(`comments-${liveCommentsPostId}-${liveCommentsSessionId}`)
 
-        // ----------------------------------  
-        // COMMENTS  
-        // ----------------------------------  
+    // Listen only to this post's comments. Guard every callback against an
+    // older comments screen so delayed events can never leak across posts.
+    .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "comments",
+        filter: `post_id=eq.${liveCommentsPostId}`
+    }, async payload => {
+        if (!isLiveCommentsSession()) return;
 
-        .on(  
-            "postgres_changes",  
-            {  
-                event: "*",  
-                schema: "public",  
-                table: "comments",  
-                filter:  
-                    `post_id=eq.${postId}`  
-            },  
+        const eventPostId = payload.new?.post_id ?? payload.old?.post_id;
+        if (eventPostId != null && String(eventPostId) !== liveCommentsPostId) return;
 
-            async payload => {  
+        if (payload.eventType === "INSERT") {
+            if (!payload.new?.id) return;
+            await insertComment(
+                payload.new.id,
+                liveCommentsPostId,
+                liveCommentsSessionId
+            );
+            if (isLiveCommentsSession() && payload.new.parent_id) {
+                await updateReplyCount(payload.new.parent_id);
+            }
+            return;
+        }
 
-                if (  
-                    payload.eventType === "INSERT"  
-                ) {  
+        if (payload.eventType === "UPDATE") {
+            const updatedId = payload.new?.id;
+            if (!updatedId) return;
 
-                    await insertComment(  
-                        payload.new.id  
-                    );  
-
-
-                    if (  
-                        payload.new.parent_id  
-                    ) {  
-
-                        await updateReplyCount(  
-                            payload.new.parent_id  
-                        );  
-
-                    }  
-
-                    return;  
+            if (payload.new.hidden === true) {
+                document.getElementById(`comment-${updatedId}`)?.remove();
+                if (payload.new.parent_id && isLiveCommentsSession()) {
+                    await updateReplyCount(payload.new.parent_id);
                 }
+                return;
+            }
 
-if (payload.eventType === "UPDATE") {
+            await refreshComment(updatedId);
+            return;
+        }
 
-const updatedId =  
-    payload.new?.id;  
+        if (payload.eventType === "DELETE") {
+            const deletedId = payload.old?.id;
+            if (!deletedId) return;
+            document.getElementById(`comment-${deletedId}`)?.remove();
+            if (payload.old.parent_id && isLiveCommentsSession()) {
+                await updateReplyCount(payload.old.parent_id);
+            }
+        }
+    })
 
-if (!updatedId) return;  
+    .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "comment_likes"
+    }, payload => {
+        if (!isLiveCommentsSession()) return;
+        const id = payload.new?.comment_id || payload.old?.comment_id;
+        if (id) updateSingleComment(id);
+    })
 
-/*  
- * Soft-deleted comment  
- */  
-if (payload.new.hidden === true) {  
+    .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "comment_reactions"
+    }, payload => {
+        if (!isLiveCommentsSession()) return;
+        const id = payload.new?.comment_id || payload.old?.comment_id;
+        if (id) updateSingleComment(id);
+    })
 
-    const element =  
-        document.getElementById(  
-            "comment-" + updatedId  
-        );  
+    .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "comment_reads"
+    }, payload => {
+        if (!isLiveCommentsSession()) return;
+        const id = payload.new?.comment_id || payload.old?.comment_id;
+        if (id) updateSingleComment(id);
+    })
 
-    if (element) {  
-        element.remove();  
-    }  
+    .subscribe(status => {
+        console.log("💬 Comments realtime connection:", status, {
+            postId: liveCommentsPostId,
+            session: liveCommentsSessionId
+        });
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            console.warn(
+                "⚠️ Live comments connection needs attention. The in-panel sync will continue as a fallback."
+            );
+        }
+    });
 
-    /*  
-     * Update only this comment's  
-     * parent reply counter.  
-     */  
-    if (payload.new.parent_id) {  
+// Realtime delivers comments immediately. This lightweight reconciliation
+// query is a safety net for temporary WebSocket drops/background reconnects.
+// It only fetches IDs for the newest comments and loads only IDs not already
+// present in the open panel, so it never rebuilds the list or moves its scroll.
+let liveCommentsPollBusy = false;
+window.__socialAppCommentsPollTimer = window.setInterval(async () => {
+    if (!isLiveCommentsSession()) {
+        clearInterval(window.__socialAppCommentsPollTimer);
+        window.__socialAppCommentsPollTimer = null;
+        return;
+    }
+    if (liveCommentsPollBusy) return;
 
-        await updateReplyCount(  
-            payload.new.parent_id  
-        );  
+    liveCommentsPollBusy = true;
+    try {
+        const { data: recentComments, error: recentCommentsError } = await supabase
+            .from("comments")
+            .select("id, parent_id")
+            .eq("post_id", liveCommentsPostId)
+            .eq("hidden", false)
+            .order("created_at", { ascending: false })
+            .limit(50);
 
-    }  
+        if (recentCommentsError) {
+            console.warn("Live comments fallback sync failed:", recentCommentsError);
+            return;
+        }
 
-    return;  
-}  
+        for (const row of recentComments || []) {
+            if (!isLiveCommentsSession()) break;
+            if (document.getElementById(`comment-${row.id}`)) continue;
 
-/*  
- * Normal comment update  
- */  
-await refreshComment(  
-    updatedId  
-);  
+            await insertComment(
+                row.id,
+                liveCommentsPostId,
+                liveCommentsSessionId
+            );
 
-return;
-
-}
-
-if (payload.eventType === "DELETE") {
-
-const deletedId =  
-    payload.old?.id;  
-
-if (!deletedId) return;  
-
-const element =  
-    document.getElementById(  
-        "comment-" + deletedId  
-    );  
-
-if (element) {  
-    element.remove();  
-}  
-
-if (payload.old.parent_id) {  
-
-    await updateReplyCount(  
-        payload.old.parent_id  
-    );  
-
-}  
-
-return;
-
-}
-
-}  
-        )  
-
-
-        // ----------------------------------  
-        // COMMENT LIKES  
-        // ----------------------------------  
-
-        .on(  
-            "postgres_changes",  
-            {  
-                event: "*",  
-                schema: "public",  
-                table: "comment_likes"  
-            },  
-
-            async payload => {  
-
-                const id =  
-                    payload.new?.comment_id ||  
-                    payload.old?.comment_id;  
-
-                if (id) {  
-                    updateSingleComment(id);  
-                }  
-
-            }  
-        )  
-
-
-        // ----------------------------------  
-        // COMMENT REACTIONS  
-        // ----------------------------------  
-
-        .on(  
-            "postgres_changes",  
-            {  
-                event: "*",  
-                schema: "public",  
-                table: "comment_reactions"  
-            },  
-
-            async payload => {  
-
-                const id =  
-                    payload.new?.comment_id ||  
-                    payload.old?.comment_id;  
-
-                if (id) {  
-                    updateSingleComment(id);  
-                }  
-
-            }  
-        )  
-
-
-        // ----------------------------------  
-        // COMMENT READS  
-        // ----------------------------------  
-
-        .on(  
-            "postgres_changes",  
-            {  
-                event: "*",  
-                schema: "public",  
-                table: "comment_reads"  
-            },  
-
-            async payload => {  
-
-                const id =  
-                    payload.new?.comment_id ||  
-                    payload.old?.comment_id;  
-
-                if (id) {  
-                    updateSingleComment(id);  
-                }  
-
-            }  
-        )  
-
-
-        .subscribe(status => {  
-
-            console.log(  
-                "Comments realtime:",  
-                status  
-            );  
-
-        });  
+            if (isLiveCommentsSession() && row.parent_id) {
+                await updateReplyCount(row.parent_id);
+            }
+        }
+    } catch (syncError) {
+        console.warn("Live comments fallback sync error:", syncError);
+    } finally {
+        liveCommentsPollBusy = false;
+    }
+}, 5000);
 
 // ==========================================  
 // LOAD COMMENTS  
 // ==========================================
 
-if (!restoringExistingComments || commentsPostChanged) {
+if (!restoringExistingComments) {
     await commentsLoadPromise;
 }
 
@@ -14080,11 +13997,6 @@ if (commentsBody) {
 
 
 async function loadComments(postId) {
-
-    const commentsContainerForPost = document.getElementById("panelComments");
-    if (commentsContainerForPost) {
-        commentsContainerForPost.dataset.postId = String(postId);
-    }
 
     // =====================================================
     // CAPTURE THIS COMMENTS SESSION
@@ -14188,17 +14100,11 @@ async function loadComments(postId) {
 
         } else if (commentSort === "liked") {
 
-            // Most liked first; newest comment breaks equal-like ties.
             query =
-                query
-                    .order(
-                        "likes_count",
-                        { ascending: false }
-                    )
-                    .order(
-                        "created_at",
-                        { ascending: false }
-                    );
+                query.order(
+                    "likes_count",
+                    { ascending: false }
+                );
 
         }
 
@@ -18100,7 +18006,25 @@ button.style.cssText = `
 
 };
 
-async function insertComment(commentId) {
+async function insertComment(
+    commentId,
+    expectedPostId = window.currentPostId,
+    expectedSession = window.commentsSessionId
+) {
+
+    const targetPostId = String(expectedPostId ?? "");
+    const isCurrentInsert = () => {
+        const screen = document.getElementById("commentsScreen");
+        return expectedSession === window.commentsSessionId &&
+            targetPostId !== "" &&
+            String(window.currentPostId || "") === targetPostId &&
+            !!screen &&
+            screen.style.display !== "none" &&
+            screen.style.visibility !== "hidden" &&
+            screen.style.pointerEvents !== "none";
+    };
+
+    if (!isCurrentInsert()) return;
 
     const {
         data: { session }
@@ -18138,10 +18062,11 @@ async function insertComment(commentId) {
             )
         `)
         .eq("id", commentId)
+        .eq("post_id", targetPostId)
         .maybeSingle();
 
-    if (error || !comment) {
-    return;
+    if (!isCurrentInsert() || error || !comment) {
+        return;
     }
 
 
@@ -18224,8 +18149,7 @@ async function insertComment(commentId) {
     }
 
 
-    if (!parentCard) {
-        
+    if (!parentCard || !isCurrentInsert()) {
         return;
     }
 
@@ -20063,79 +19987,30 @@ async function deleteComment(commentId) {
 
 }
 
-// Supabase timestamps without an explicit timezone are treated as UTC.
-// This prevents a timezone-less UTC value from being parsed as device-local
-// time (which would make Kenyan timestamps appear exactly 3 hours too old).
-function parseSocialTimestamp(value) {
-    if (value instanceof Date) {
-        return new Date(value.getTime());
-    }
-
-    if (typeof value === "number") {
-        return new Date(value);
-    }
-
-    if (typeof value !== "string" || !value.trim()) {
-        return new Date(NaN);
-    }
-
-    const timestamp = value.trim();
-    const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp);
-
-    return new Date(hasTimezone ? timestamp : timestamp + "Z");
-}
-
 function formatCommentTime(date) {
 
-    const postedAt = parseSocialTimestamp(date);
-
-    if (Number.isNaN(postedAt.getTime())) {
-        return "Time unavailable";
-    }
-
-    // Exact local date and time, using the device's timezone.
-    const exactTime = postedAt.toLocaleString(undefined, {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit"
-    });
-
-    const seconds = Math.max(
-        0,
-        Math.floor((Date.now() - postedAt.getTime()) / 1000)
+    const seconds = Math.floor(
+        (Date.now() - new Date(date).getTime()) / 1000
     );
 
-    let relativeTime = "now";
+    if (seconds < 60) return "now";
 
-    if (seconds >= 60) {
-        const minutes = Math.floor(seconds / 60);
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return minutes + "m";
 
-        if (minutes < 60) {
-            relativeTime = minutes + "m ago";
-        } else {
-            const hours = Math.floor(minutes / 60);
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return hours + "h";
 
-            if (hours < 24) {
-                relativeTime = hours + "h ago";
-            } else {
-                const days = Math.floor(hours / 24);
+    const days = Math.floor(hours / 24);
+    if (days < 7) return days + "d";
 
-                if (days < 7) {
-                    relativeTime = days + "d ago";
-                } else if (days < 28) {
-                    relativeTime = Math.floor(days / 7) + "w ago";
-                } else if (days < 365) {
-                    relativeTime = Math.floor(days / 30) + "mo ago";
-                } else {
-                    relativeTime = Math.floor(days / 365) + "y ago";
-                }
-            }
-        }
-    }
+    const weeks = Math.floor(days / 7);
+    if (weeks < 4) return weeks + "w";
 
-    return `${exactTime} (${relativeTime})`;
+    const months = Math.floor(days / 30);
+    if (months < 12) return months + "mo";
+
+    return Math.floor(days / 365) + "y";
 }
 
 // =====================================================
@@ -20187,34 +20062,21 @@ window.getAuthoritativeVoiceDuration = function (id) {
 
 
     // =================================================
-    // REAL MEDIA DURATION (PRIMARY SOURCE)
-    // The database duration is only a fallback. The audio
-    // element's duration is the timeline actually played
-    // by Android WebView / Chrome.
-    // =================================================
-
-    const browserDuration = Number(audio.duration);
-
-    if (
-        Number.isFinite(browserDuration) &&
-        browserDuration > 0 &&
-        browserDuration !== Infinity
-    ) {
-        return browserDuration;
-    }
-
-
-    // =================================================
-    // DATABASE DURATION (FALLBACK UNTIL METADATA LOADS)
+    // DATABASE DURATION
     // =================================================
 
     const playerDuration =
         player
-            ? Number(player.dataset.voiceDuration)
+            ? Number(
+                player.dataset.voiceDuration
+            )
             : 0;
 
+
     const databaseDuration =
-        Number(audio.dataset.databaseDuration);
+        Number(
+            audio.dataset.databaseDuration
+        );
 
 
     // =================================================
@@ -20237,6 +20099,26 @@ window.getAuthoritativeVoiceDuration = function (id) {
     ) {
 
         return databaseDuration;
+
+    }
+
+
+    // =================================================
+    // BROWSER DURATION
+    // FALLBACK ONLY
+    // =================================================
+
+    const browserDuration =
+        Number(audio.duration);
+
+
+    if (
+        Number.isFinite(browserDuration) &&
+        browserDuration > 0 &&
+        browserDuration !== Infinity
+    ) {
+
+        return browserDuration;
 
     }
 
@@ -20420,14 +20302,15 @@ window.startCommentVoiceRecording = async function () {
         // REQUEST MICROPHONE
         // =================================================
 
-window.showVoiceDebug("REQUESTING MICROPHONE...");
-
         const stream =
-    await navigator.mediaDevices.getUserMedia({
-        audio: true
-    });
+            await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true
+                }
+            });
 
-window.commentVoiceStream = stream;
 
         window.commentVoiceStream = stream;
 
@@ -20577,24 +20460,16 @@ window.commentVoiceStream = stream;
         // =================================================
 
         recorder.onerror =
-    function (event) {
+            function (event) {
 
-        console.error(
-            "❌ MediaRecorder error:",
-            event
-        );
+                console.error(
+                    "❌ MediaRecorder error:",
+                    event
+                );
 
-        const recorderError =
-            event.error || new Error("Unknown recorder error");
+            };
 
-        window.showVoiceDebug(
-            "RECORDER ERROR: " +
-            recorderError.name + "\n" +
-            recorderError.message
-        );
 
-    };
-            
         // =================================================
         // STOP
         // =================================================
@@ -20931,12 +20806,6 @@ window.commentVoiceStream = stream;
             error
         );
 
-    window.showVoiceDebug(
-        "MICROPHONE START FAILED:\n" +
-        (error.name || "Error") +
-        "\n" +
-        (error.message || "No error details available")
-    );
 
         if (
             window.commentVoiceStream
@@ -22515,596 +22384,171 @@ window.clearVoicePreview = function () {
 
 window.toggleVoice = function (id) {
 
-    const audio =
-        document.getElementById(
-            "voiceAudio-" + id
-        );
+    const audio = document.getElementById("voiceAudio-" + id);
+    const btn = document.getElementById("voiceBtn-" + id);
+    const waveform = document.getElementById("voiceWaveform-" + id);
+    const time = document.getElementById("voiceTime-" + id);
+    const player = document.getElementById("commentVoice-" + id);
 
-    const btn =
-        document.getElementById(
-            "voiceBtn-" + id
-        );
+    if (!audio || !btn) return;
 
-    const waveform =
-        document.getElementById(
-            "voiceWaveform-" + id
-        );
+    const playIcon = `<svg class="voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></svg>`;
+    const pauseIcon = `<svg class="voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>`;
 
-    const time =
-        document.getElementById(
-            "voiceTime-" + id
-        );
+    const getDuration = function () {
+        let value = 0;
 
-    const player =
-        document.getElementById(
-            "commentVoice-" + id
-        );
+        if (typeof window.getAuthoritativeVoiceDuration === "function") {
+            value = Number(window.getAuthoritativeVoiceDuration(id));
+        }
 
+        if (!Number.isFinite(value) || value <= 0) {
+            value = Number(audio.duration);
+        }
 
-    if (!audio || !btn) {
+        return Number.isFinite(value) && value > 0 && value !== Infinity
+            ? value
+            : 0;
+    };
+
+    const updatePlayer = function () {
+        const duration = getDuration();
+        let current = Number(audio.currentTime);
+
+        if (!Number.isFinite(current) || current < 0) current = 0;
+        if (duration > 0) current = Math.min(current, duration);
+
+        if (time) {
+            time.textContent = window.formatVoiceTime(current);
+        }
+
+        if (waveform && duration > 0) {
+            const bars = waveform.querySelectorAll(".voiceWaveBar");
+            const progress = Math.max(0, Math.min(1, current / duration));
+            const activeBars = Math.floor(progress * bars.length);
+
+            bars.forEach((bar, index) => {
+                bar.classList.toggle("played", index < activeBars);
+            });
+        }
+
+        const isPlaying = !audio.paused && !audio.ended;
+        btn.innerHTML = isPlaying ? pauseIcon : playIcon;
+
+        if (player) player.classList.toggle("playing", isPlaying);
+    };
+
+    // Bind once. Playback state and elapsed time are driven by the audio
+    // element itself, so the controls stay synchronized on every play/pause.
+    if (audio.dataset.commentPlaybackUiBound !== "true") {
+        audio.dataset.commentPlaybackUiBound = "true";
+
+        ["play", "playing", "pause", "timeupdate", "seeked",
+         "loadedmetadata", "durationchange", "canplay"].forEach(eventName => {
+            audio.addEventListener(eventName, updatePlayer);
+        });
+
+        // Some Android WebViews emit timeupdate too infrequently (or not
+        // consistently). Poll currentTime while playing so the elapsed clock
+        // visibly advances even when those media events are delayed.
+        const stopElapsedClock = function () {
+            if (audio.__commentVoiceElapsedClock) {
+                clearInterval(audio.__commentVoiceElapsedClock);
+                audio.__commentVoiceElapsedClock = null;
+            }
+        };
+
+        const startElapsedClock = function () {
+            stopElapsedClock();
+            updatePlayer();
+            audio.__commentVoiceElapsedClock = setInterval(function () {
+                if (audio.paused || audio.ended) {
+                    stopElapsedClock();
+                    updatePlayer();
+                    return;
+                }
+                updatePlayer();
+            }, 250);
+        };
+
+        audio.addEventListener("play", startElapsedClock);
+        audio.addEventListener("playing", startElapsedClock);
+        audio.addEventListener("pause", stopElapsedClock);
+
+        audio.addEventListener("ended", function () {
+            stopElapsedClock();
+            const duration = getDuration();
+            if (duration > 0 && time) {
+                time.textContent = window.formatVoiceTime(duration);
+            }
+
+            if (waveform) {
+                waveform.querySelectorAll(".voiceWaveBar").forEach(bar => {
+                    bar.classList.add("played");
+                });
+            }
+
+            btn.innerHTML = playIcon;
+            if (player) player.classList.remove("playing");
+        });
+
+        audio.addEventListener("error", function () {
+            btn.innerHTML = playIcon;
+            if (player) player.classList.remove("playing");
+            console.warn("Comment voice audio could not be loaded:", id, audio.error);
+        });
+    }
+
+    // Only one comment voice note should play at a time.
+    document.querySelectorAll(".commentVoice audio").forEach(otherAudio => {
+        if (otherAudio === audio) return;
+
+        otherAudio.pause();
+        try { otherAudio.currentTime = 0; } catch (error) {}
+
+        const otherId = otherAudio.id.replace("voiceAudio-", "");
+        const otherBtn = document.getElementById("voiceBtn-" + otherId);
+        const otherPlayer = document.getElementById("commentVoice-" + otherId);
+        const otherTime = document.getElementById("voiceTime-" + otherId);
+        const otherWaveform = document.getElementById("voiceWaveform-" + otherId);
+
+        if (otherBtn) otherBtn.innerHTML = playIcon;
+        if (otherPlayer) otherPlayer.classList.remove("playing");
+        if (otherTime) otherTime.textContent = "0:00";
+        if (otherWaveform) {
+            otherWaveform.querySelectorAll(".voiceWaveBar").forEach(bar => {
+                bar.classList.remove("played");
+            });
+        }
+    });
+
+    if (!audio.paused && !audio.ended) {
+        audio.pause();
+        updatePlayer();
         return;
     }
 
-
-    // =================================================
-    // GET ONE AUTHORITATIVE DURATION
-    // =================================================
-
-    let duration = 0;
-
-
-    if (
-        typeof window.getAuthoritativeVoiceDuration ===
-        "function"
-    ) {
-
-        duration =
-            Number(
-                window.getAuthoritativeVoiceDuration(id)
-            );
-
+    // Always rewind a completed note before replaying. Some WebViews do not
+    // reliably clear the ended state until currentTime is explicitly reset.
+    const duration = getDuration();
+    if (audio.ended || (duration > 0 && audio.currentTime >= duration - 0.12)) {
+        try { audio.currentTime = 0; } catch (error) {
+            console.warn("Could not rewind comment voice for replay:", error);
+        }
     }
 
+    if (time && (audio.currentTime === 0)) time.textContent = "0:00";
 
-    if (
-        !Number.isFinite(duration) ||
-        duration <= 0
-    ) {
-
-        duration = 0;
-
+    const playResult = audio.play();
+    if (playResult && typeof playResult.then === "function") {
+        playResult.then(updatePlayer).catch(error => {
+            btn.innerHTML = playIcon;
+            if (player) player.classList.remove("playing");
+            console.error("Comment voice playback failed:", error);
+        });
+    } else {
+        updatePlayer();
     }
-
-
-    console.log(
-        "🎧 VOICE DURATION:",
-        duration.toFixed(3),
-        "seconds"
-    );
-
-
-    // =================================================
-    // CREATE WAVEFORM
-    // =================================================
-
-    if (
-        waveform &&
-        !waveform.querySelector(".voiceWaveBar")
-    ) {
-
-        if (
-            typeof window.createVoiceWaveform ===
-            "function"
-        ) {
-
-            window.createVoiceWaveform(id);
-
-        }
-
-    }
-
-
-    // =================================================
-    // UPDATE UI
-    // =================================================
-
-    const updateUI =
-        function () {
-
-            const liveDuration =
-                typeof window.getAuthoritativeVoiceDuration === "function"
-                    ? Number(window.getAuthoritativeVoiceDuration(id))
-                    : Number(audio.duration);
-
-            if (Number.isFinite(liveDuration) && liveDuration > 0) {
-                duration = liveDuration;
-            }
-
-            let current =
-                Number(
-                    audio.currentTime
-                );
-
-
-            if (
-                !Number.isFinite(current) ||
-                current < 0
-            ) {
-
-                current = 0;
-
-            }
-
-
-            // -----------------------------------------
-            // NEVER EXCEED AUTHORITATIVE DURATION
-            // -----------------------------------------
-
-            if (duration > 0) {
-
-                current =
-                    Math.min(
-                        current,
-                        duration
-                    );
-
-            }
-
-
-            // -----------------------------------------
-            // TIME
-            // -----------------------------------------
-
-            if (time) {
-                // Before the first play, show the full recording length.
-                // During playback (and when paused), show elapsed time from
-                // 0:00 upward. The ended handler restores the full duration.
-                const hasStarted =
-                    audio.dataset.voiceHasStarted === "true";
-
-                const displayTime = hasStarted
-                    ? current
-                    : duration;
-
-                time.textContent =
-                    window.formatVoiceTime(displayTime);
-            }
-
-
-            // -----------------------------------------
-            // WAVEFORM
-            // -----------------------------------------
-
-            if (
-                waveform &&
-                duration > 0
-            ) {
-
-                const bars =
-                    waveform.querySelectorAll(
-                        ".voiceWaveBar"
-                    );
-
-
-                const progress =
-                    Math.max(
-                        0,
-                        Math.min(
-                            1,
-                            current / duration
-                        )
-                    );
-
-
-                const activeBars =
-                    Math.floor(
-                        progress *
-                        bars.length
-                    );
-
-
-                bars.forEach(
-                    function (bar, index) {
-
-                        if (
-                            index < activeBars
-                        ) {
-
-                            bar.classList.add(
-                                "played"
-                            );
-
-                        }
-
-                        else {
-
-                            bar.classList.remove(
-                                "played"
-                            );
-
-                        }
-
-                    }
-                );
-
-            }
-
-        };
-
-
-    // =================================================
-    // STOP OTHER VOICE COMMENTS
-    // =================================================
-
-    document
-        .querySelectorAll(
-            ".commentVoice audio"
-        )
-        .forEach(
-            function (otherAudio) {
-
-                if (
-                    otherAudio === audio
-                ) {
-                    return;
-                }
-
-
-                otherAudio.pause();
-                otherAudio.dataset.voiceHasStarted = "false";
-
-                try {
-                    otherAudio.currentTime = 0;
-                }
-                catch (error) {
-                    console.warn(
-                        "⚠️ Could not reset other voice:",
-                        error
-                    );
-                }
-
-
-                const otherId =
-                    otherAudio.id.replace(
-                        "voiceAudio-",
-                        ""
-                    );
-
-
-                const otherBtn =
-                    document.getElementById(
-                        "voiceBtn-" + otherId
-                    );
-
-
-                if (otherBtn) {
-
-                    otherBtn.innerHTML =
-                        `<svg class="voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></svg>`;
-
-                }
-
-
-                const otherPlayer =
-                    document.getElementById(
-                        "commentVoice-" +
-                        otherId
-                    );
-
-
-                if (otherPlayer) {
-
-                    otherPlayer.classList.remove(
-                        "playing"
-                    );
-
-                }
-
-
-                const otherWave =
-                    document.getElementById(
-                        "voiceWaveform-" +
-                        otherId
-                    );
-
-
-                if (otherWave) {
-
-                    otherWave
-                        .querySelectorAll(
-                            ".voiceWaveBar"
-                        )
-                        .forEach(
-                            function (bar) {
-
-                                bar.classList.remove(
-                                    "played"
-                                );
-
-                            }
-                        );
-
-                }
-
-
-                const otherTime =
-                    document.getElementById(
-                        "voiceTime-" +
-                        otherId
-                    );
-
-
-                if (otherTime) {
-
-                    let otherDuration = 0;
-
-
-                    if (
-                        typeof window.getAuthoritativeVoiceDuration ===
-                        "function"
-                    ) {
-
-                        otherDuration =
-                            Number(
-                                window.getAuthoritativeVoiceDuration(
-                                    otherId
-                                )
-                            );
-
-                    }
-
-
-                    otherTime.textContent =
-                        otherDuration > 0
-                            ? window.formatVoiceTime(
-                                otherDuration
-                            )
-                            : "0:00";
-
-                }
-
-            }
-        );
-
-
-    // =================================================
-    // CONNECT PLAYBACK EVENTS
-    // =================================================
-
-    audio.ontimeupdate =
-        updateUI;
-
-
-    // Android WebView may not dispatch timeupdate often enough.
-    // Poll currentTime only while this audio is actively playing.
-    const stopCommentVoiceElapsedClock = function () {
-        if (audio.__commentVoiceElapsedClock) {
-            clearInterval(audio.__commentVoiceElapsedClock);
-            audio.__commentVoiceElapsedClock = null;
-        }
-    };
-
-    const startCommentVoiceElapsedClock = function () {
-        stopCommentVoiceElapsedClock();
-        updateUI();
-        audio.__commentVoiceElapsedClock = setInterval(function () {
-            if (audio.paused || audio.ended) {
-                stopCommentVoiceElapsedClock();
-                updateUI();
-                return;
-            }
-            updateUI();
-        }, 250);
-    };
-
-
-    audio.onseeked =
-        updateUI;
-
-
-    audio.onloadedmetadata =
-        function () {
-
-            console.log(
-                "🎧 Browser metadata:",
-                audio.duration,
-                "| Authoritative:",
-                duration
-            );
-
-            updateUI();
-
-        };
-
-
-    // =================================================
-    // PLAY
-    // =================================================
-
-    if (audio.paused) {
-
-        if (audio.ended) {
-
-            try {
-                audio.currentTime = 0;
-            }
-            catch (error) {
-                console.warn(
-                    "⚠️ Could not reset audio:",
-                    error
-                );
-            }
-
-        }
-
-
-        // Switch the label to elapsed time at the start of every playback.
-        // Resetting a completed recording therefore starts again at 0:00.
-        if (audio.ended) {
-            audio.dataset.voiceHasStarted = "false";
-        }
-        audio.dataset.voiceHasStarted = "true";
-        updateUI();
-
-        (async function () {
-            try {
-                // voice-notes is a PRIVATE Supabase bucket. Convert the
-                // stored public-style URL/path into a fresh authorized URL
-                // before asking the browser/WebView to play it.
-                const storedVoiceSource =
-                    audio.dataset.storageValue ||
-                    audio.getAttribute("src") ||
-                    "";
-
-                // The comments-open preloader may already have created a
-                // signed URL. Reuse it so tapping Play starts immediately.
-                const authorizedVoiceUrl =
-                    audio.dataset.authorizedVoiceUrl ||
-                    await window.getAuthorizedStorageUrl(
-                        "voice-notes",
-                        storedVoiceSource,
-                        3600
-                    );
-
-                if (!authorizedVoiceUrl) {
-                    throw new Error("Could not authorize this voice comment audio URL.");
-                }
-
-                if (audio.src !== authorizedVoiceUrl) {
-                    audio.src = authorizedVoiceUrl;
-                    audio.load();
-                }
-
-                await audio.play();
-
-                    btn.innerHTML =
-                        `<svg class="voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>`;
-
-
-                    if (player) {
-
-                        player.classList.add(
-                            "playing"
-                        );
-
-                    }
-
-
-                    updateUI();
-                    startCommentVoiceElapsedClock();
-
-            } catch (error) {
-                audio.dataset.voiceHasStarted = "false";
-                updateUI();
-                console.error(
-                    "❌ Voice playback error:",
-                    error
-                );
-                if (typeof showToast === "function") {
-                    showToast("Couldn't play this voice comment. Please check your connection and try again.");
-                }
-                btn.innerHTML =
-                    `<svg class="voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></svg>`;
-            }
-        })();
-
-    }
-
-
-    // =================================================
-    // PAUSE
-    // =================================================
-
-    else {
-
-        audio.pause();
-        stopCommentVoiceElapsedClock();
-
-
-        btn.innerHTML =
-            `<svg class="voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></svg>`;
-
-
-        if (player) {
-
-            player.classList.remove(
-                "playing"
-            );
-
-        }
-
-
-        updateUI();
-
-    }
-
-
-    // =================================================
-    // PLAYBACK ENDED
-    // =================================================
-
-    audio.onended =
-        function () {
-
-            stopCommentVoiceElapsedClock();
-
-            const finalMediaDuration = Number(audio.duration);
-            if (Number.isFinite(finalMediaDuration) && finalMediaDuration > 0) {
-                duration = finalMediaDuration;
-            }
-
-            console.log(
-                "✅ VOICE PLAYBACK FINISHED:",
-                id
-            );
-
-
-            if (duration > 0) {
-
-                if (time) {
-
-                    // After playback, return to showing the full recording length.
-                    time.textContent =
-                        window.formatVoiceTime(duration);
-
-                }
-
-            }
-
-
-            if (waveform) {
-
-                waveform
-                    .querySelectorAll(
-                        ".voiceWaveBar"
-                    )
-                    .forEach(
-                        function (bar) {
-
-                            bar.classList.add(
-                                "played"
-                            );
-
-                        }
-                    );
-
-            }
-
-
-            btn.innerHTML =
-                "▶";
-
-
-            if (player) {
-
-                player.classList.remove(
-                    "playing"
-                );
-
-            }
-
-        };
-
 };
 
 // =====================================================
@@ -23821,96 +23265,8 @@ window.initVoiceCommentWaveforms = function () {
                 waveform.dataset.duration =
                     String(safeDuration);
 
-                // Display the complete duration as soon as comments open.
-                const timeLabel = document.getElementById(
-                    "voiceTime-" + id
-                );
-                if (timeLabel && typeof window.formatVoiceTime === "function") {
-                    timeLabel.textContent = window.formatVoiceTime(safeDuration);
-                }
             }
 
-            // Keep the visible time label synchronized with the actual
-            // media duration as soon as the private audio metadata arrives.
-            // The database duration is only an early fallback; audio.duration
-            // becomes authoritative after loadedmetadata/durationchange.
-            const timeLabel = document.getElementById("voiceTime-" + id);
-
-            const showVoiceDuration = function () {
-                const actualDuration = Number(audio.duration);
-                const fallbackDuration = Number(
-                    audio.dataset.databaseDuration ||
-                    player.dataset.voiceDuration ||
-                    0
-                );
-
-                const durationToShow =
-                    Number.isFinite(actualDuration) &&
-                    actualDuration > 0 &&
-                    actualDuration !== Infinity
-                        ? actualDuration
-                        : fallbackDuration;
-
-                if (
-                    timeLabel &&
-                    typeof window.formatVoiceTime === "function" &&
-                    audio.dataset.voiceHasStarted !== "true" &&
-                    Number.isFinite(durationToShow) &&
-                    durationToShow > 0
-                ) {
-                    timeLabel.textContent =
-                        window.formatVoiceTime(durationToShow);
-                }
-
-                if (Number.isFinite(actualDuration) && actualDuration > 0) {
-                    player.dataset.voiceDuration = String(actualDuration);
-                    audio.dataset.databaseDuration = String(actualDuration);
-                    audio.dataset.duration = String(actualDuration);
-                    waveform.dataset.duration = String(actualDuration);
-                }
-            };
-
-            if (audio.dataset.voiceDurationEventsBound !== "true") {
-                audio.dataset.voiceDurationEventsBound = "true";
-                audio.addEventListener("loadedmetadata", showVoiceDuration);
-                audio.addEventListener("durationchange", showVoiceDuration);
-                audio.addEventListener("loadeddata", showVoiceDuration);
-            }
-
-            // If metadata was already cached by the browser, update the label now.
-            showVoiceDuration();
-
-            // Warm the private audio URL in the background. This does not
-            // block the comments panel; it prepares the signed URL and asks
-            // the browser to fetch metadata before the user taps Play.
-            if (audio.dataset.voiceWarmStarted !== "true") {
-                audio.dataset.voiceWarmStarted = "true";
-                (async function () {
-                    try {
-                        const source =
-                            audio.dataset.storageValue ||
-                            audio.getAttribute("src") ||
-                            "";
-                        if (!source || typeof window.getAuthorizedStorageUrl !== "function") {
-                            return;
-                        }
-                        const signedUrl = audio.dataset.authorizedVoiceUrl ||
-                            await window.getAuthorizedStorageUrl("voice-notes", source, 3600);
-                        if (!signedUrl) {
-                            audio.dataset.voiceWarmStarted = "false";
-                            return;
-                        }
-                        audio.dataset.authorizedVoiceUrl = signedUrl;
-                        if (audio.src !== signedUrl) {
-                            audio.src = signedUrl;
-                            audio.load();
-                        }
-                    } catch (error) {
-                        audio.dataset.voiceWarmStarted = "false";
-                        console.warn("Voice comment background preload skipped:", error);
-                    }
-                })();
-            }
 
             // =================================================
             // CREATE WAVEFORM ONLY ONCE
@@ -25037,11 +24393,6 @@ window.uploadVoiceComment = async function (blob) {
     // UPLOAD
     // =================================================
 
-    // Store each recording inside the authenticated user's own folder.
-    // Storage RLS will require this exact folder prefix on upload.
-    const voiceStoragePath =
-        `${session.user.id}/${fileName}`;
-
     let uploadResult;
 
     try {
@@ -25051,7 +24402,7 @@ window.uploadVoiceComment = async function (blob) {
                 .storage
                 .from("voice-notes")
                 .upload(
-                    voiceStoragePath,
+                    fileName,
                     blob,
                     {
                         upsert: false,
@@ -25116,7 +24467,7 @@ window.uploadVoiceComment = async function (blob) {
     // =================================================
 
     const voiceUrl =
-        window.getCanonicalStorageUrl("voice-notes", voiceStoragePath);
+        window.getCanonicalStorageUrl("voice-notes", fileName);
 
     const urlData = {
         publicUrl: voiceUrl
@@ -28520,12 +27871,8 @@ if (reactionPopup) {
 // -----------------------------------------
 // CLEAR REACTION RETURN STATE
 // -----------------------------------------
-// When a second post's comments are opened from the profile reached through
-// a comment reaction, keep the original reaction destination (Post A).
-// It is needed when the user closes Post B and returns to that profile.
-if (window.commentsOpenedFrom !== "profile") {
-    window.reactionProfileReturn = null;
-}
+
+window.reactionProfileReturn = null;
 
 // -----------------------------------------
 // CLEAR REACTION USER CACHE
@@ -28642,6 +27989,11 @@ if (preview) {
     if (commentsChannel) {
         supabase.removeChannel(commentsChannel);
         commentsChannel = null;
+    }
+
+    if (window.__socialAppCommentsPollTimer) {
+        clearInterval(window.__socialAppCommentsPollTimer);
+        window.__socialAppCommentsPollTimer = null;
     }
 
    // 🔥 Reinitialize home-feed video playback
@@ -28979,42 +28331,36 @@ window.restoreCommentsFromProfile = async function () {
         // DO NOT RELOAD IF COMMENTS ARE ALREADY THERE
   // =================================================
 
-        const commentsBelongToReturningPost =
-            String(panelComments.dataset.postId || "") === String(postId);
-
         const existingComments =
             panelComments.querySelectorAll(
                 '[id^="comment-"]'
             );
 
-        if (!commentsBelongToReturningPost || existingComments.length === 0) {
+        if (
+            existingComments.length === 0
+        ) {
 
             console.log(
-                "📥 Loading comments for exact returning post:",
-                postId,
-                "previous post:",
-                panelComments.dataset.postId || "none"
+                "📥 No existing comments — loading exact post"
             );
 
-            // Remove every comment belonging to the previously viewed post.
-            panelComments.dataset.postId = String(postId);
-            panelComments.innerHTML = '<div class="comments-loading-state" style="padding:24px;text-align:center;color:#aaa;">Loading comments...</div>';
+    // ---------------------------------------------
+            // RESET ONLY THE COMMENTS PAGINATION
+    // ---------------------------------------------
 
             commentsPage = 0;
-            hasMoreComments = true;
-            loadingComments = false;
-            loadingCommentsSession = window.commentsSessionId;
-            window.replyPages = {};
-            window.loadingReplyParents = new Set();
-            window.expandedReplies = new Set();
 
-            await loadComments(postId);
+            hasMoreComments =
+                true;
+
+            await loadComments(
+                postId
+            );
 
         } else {
 
             console.log(
-                "✅ Existing comments belong to the correct post:",
-                postId,
+                "✅ Existing comments preserved:",
                 existingComments.length
             );
 
@@ -60398,6 +59744,7 @@ window.reportComment=id=>window.submitUserReport("comment",id);
     <div class="sa-card sa-insight-card"><div class="sa-chart-heading"><strong>Audience insights</strong><span>Aggregated audience activity · no viewer identities</span></div><div id="saAudienceInsights" class="sa-insight-content">Loading audience insights…</div></div>
     <div class="sa-card sa-insight-card"><div class="sa-chart-heading"><strong>Post performance</strong><span>Compare your strongest posts</span></div><div id="saPostPerformance" class="sa-insight-content">Loading post performance…</div></div>
    </div>
+   <div class="sa-card sa-insight-card" style="margin-top:14px"><div class="sa-chart-heading"><strong>⏰ Best time to post</strong><span>Based on when your posts received likes and comments · last 90 days</span></div><div id="saBestPostTimes" class="sa-insight-content">Analysing engagement times…</div></div>
    <div class="sa-card sa-goals-card"><div class="sa-chart-heading"><strong>Creator goals</strong><span>Personal targets saved on this device</span></div><div class="sa-goals-form"><label>Follower target<input id="saGoalFollowers" type="number" min="1" max="100000000" placeholder="e.g. 1000"></label><label>30-day views target<input id="saGoalViews" type="number" min="1" max="1000000000" placeholder="e.g. 5000"></label><button class="sa-btn" id="saSaveGoals" type="button">Save goals</button></div><div id="saGoalProgress" class="sa-goal-progress">Set a target to track your progress.</div></div>
    <div class="sa-report-actions"><button class="sa-btn" id="saExportCreatorReport" type="button">↓ Export creator report (PDF)</button><span>Opens a print-ready report. Choose “Save as PDF” in your browser.</span></div>
    <div class="sa-chart-period" aria-label="Chart date range">
@@ -60781,6 +60128,26 @@ https://instagram.com/yourname"></textarea>
   const activity=best?new Date(String(best.day).slice(0,10)+'T12:00:00Z').toLocaleDateString(undefined,{weekday:'long'}):'—';
   host.innerHTML=`<div class="sa-insight-metric"><span>Best day by viewing sessions</span><strong>${safeText(activity)}</strong></div><div class="sa-insight-metric"><span>Viewing sessions in period</span><strong>${totalViews.toLocaleString()}</strong></div><div class="sa-insight-metric"><span>Daily unique-viewer counts summed</span><strong>${totalUnique.toLocaleString()}</strong></div><div class="sa-insight-metric"><span>Days in report</span><strong>${days}</strong></div><p style="font-size:11px;color:#a99ab7;margin:9px 0 0">Daily unique counts are not deduplicated across the full period. Hour-of-day activity is not currently supplied by the timeline, so no best posting time is guessed.</p>`;
  }
+ function renderBestPostTimes(likeRows,commentRows){
+  const host=$('saBestPostTimes');if(!host)return;
+  const events=[...(likeRows||[]),...(commentRows||[])];
+  if(!events.length){host.textContent='Not enough engagement history yet. As people like and comment on your posts, your strongest posting windows will appear here.';return;}
+  const groups=new Map();
+  for(const item of events){
+   const date=new Date(item.created_at);
+   if(!Number.isFinite(date.getTime()))continue;
+   const day=date.getDay(),hour=date.getHours();
+   const key=day+'-'+hour;
+   if(!groups.has(key))groups.set(key,{day,hour,count:0,dates:new Set()});
+   const group=groups.get(key);group.count++;group.dates.add(date.toLocaleDateString());
+  }
+  const ranked=[...groups.values()].filter(x=>x.count>=8&&x.dates.size>=3).sort((a,b)=>b.count-a.count).slice(0,3);
+  const zone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'device local time';}catch(e){return 'device local time';}})();
+  if(!ranked.length){host.textContent='We are collecting data, but there are not yet enough likes and comments across different dates to recommend a reliable posting window. Keep posting; this insight updates as engagement comes in.';return;}
+  const dayNames=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const timeLabel=h=>{const start=new Date(2000,0,1,h,0),end=new Date(2000,0,1,(h+1)%24,0);const fmt=d=>d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});return fmt(start)+'–'+fmt(end);};
+  host.innerHTML=ranked.map((x,i)=>`<div class="sa-insight-metric"><span>${i===0?'⭐ Best window':`#${i+1}`} · ${dayNames[x.day]}<br><small style="color:#a99ab7">${timeLabel(x.hour)} · ${x.dates.size} different days</small></span><strong>${x.count.toLocaleString()} interactions</strong></div>`).join('')+`<p style="font-size:11px;color:#a99ab7;margin:9px 0 0">Times use your device timezone (${safeText(zone)}). This is an estimate from likes and comments received, not a live online-audience forecast. Recommendations require at least 8 interactions across 3 different dates.</p>`;
+ }
  function renderPostPerformance(posts,viewsByPost,likesFor){
   const host=$('saPostPerformance');if(!host)return;
   if(!posts?.length){host.textContent='Publish posts to see performance comparisons.';return;}
@@ -60902,6 +60269,28 @@ https://instagram.com/yourname"></textarea>
    if(followersR.error)throw followersR.error;
 
    const postIds=allPosts.map(p=>p.id).filter(id=>id!==null&&id!==undefined);
+   // Collect only engagement timestamps for the creator's own posts. Actor IDs
+   // are never requested; the browser groups timestamps into local day/hour slots.
+   let timingLikes=[],timingComments=[];
+   try{
+    if(postIds.length){
+     const since=new Date(Date.now()-90*24*60*60*1000).toISOString();
+     for(let i=0;i<postIds.length;i+=200){
+      const ids=postIds.slice(i,i+200);
+      const [likesResult,commentsResult]=await Promise.all([
+       sb.from('post_likes').select('created_at').in('post_id',ids).gte('created_at',since).order('created_at',{ascending:false}).limit(5000),
+       sb.from('comments').select('created_at').in('post_id',ids).eq('hidden',false).gte('created_at',since).order('created_at',{ascending:false}).limit(5000)
+      ]);
+      if(likesResult.error)throw likesResult.error;
+      if(commentsResult.error)throw commentsResult.error;
+      timingLikes.push(...(likesResult.data||[]));timingComments.push(...(commentsResult.data||[]));
+     }
+    }
+    renderBestPostTimes(timingLikes,timingComments);
+   }catch(timingError){
+    console.warn('Creator best-time analysis is unavailable:',timingError);
+    message('saBestPostTimes','Engagement timing could not be loaded. Check likes/comments access and refresh Creator Studio.');
+   }
    // Creator analytics come from the secure aggregate RPC. This avoids
    // PostgREST row limits and never exposes individual viewer identities.
    let viewsAvailable=true;
