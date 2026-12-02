@@ -11130,9 +11130,10 @@ console.log("Rendering:", post.id);
     ? `<span class="socialapp-premium-post-badge" aria-label="Premium post" title="Premium post" style="display:inline-flex;align-items:center;gap:5px;margin-top:5px;padding:4px 9px;border-radius:999px;background:linear-gradient(135deg,#8a2be2,#5b16a8);border:1px solid rgba(210,170,255,.7);color:#fff;font-size:11px;font-weight:800;letter-spacing:.45px;box-shadow:0 2px 8px rgba(138,43,226,.25);"><span aria-hidden="true">👑</span> PREMIUM</span>`
     : "";
 
-  const time =
-    new Date(post.created_at)
-      .toLocaleString();
+  const postDate = parseSocialTimestamp(post.created_at);
+  const time = Number.isNaN(postDate.getTime())
+    ? "Time unavailable"
+    : postDate.toLocaleString();
 
 /* ==========================================
    ALWAYS USE CURRENT PROFILE DATA
@@ -13520,16 +13521,22 @@ panelInput.placeholder =
 const container =
     document.getElementById("panelComments");
 
-if (
+// A comments screen can be reused when returning from a profile. Reuse it
+// only when it still belongs to the same post; otherwise old post comments
+// must be removed before any new request or render can occur.
+const commentsPostChanged = !!(
     container &&
-    !restoringExistingComments
-) {
+    String(container.dataset.postId || "") !== String(postId)
+);
+
+if (container && (!restoringExistingComments || commentsPostChanged)) {
+    container.dataset.postId = String(postId);
     container.innerHTML = '<div class="comments-loading-state" style="padding:24px;text-align:center;color:#aaa;">Loading comments...</div>';
 }
 
 // Never leave the previous post's preview or like controls visible
 // while the newly selected post is being fetched.
-if (!restoringExistingComments) {
+if (!restoringExistingComments || commentsPostChanged) {
     const oldMedia = document.getElementById("commentMediaContent");
     const oldLikeArea = document.getElementById("commentPostLikeArea");
 
@@ -13554,7 +13561,7 @@ if (!restoringExistingComments) {
 // RESET COMMENT STATE  
 // ==========================================  
 
-if (!restoringExistingComments) {
+if (!restoringExistingComments || commentsPostChanged) {
 
     replyingToComment = null;
     replyingToUserId = null;
@@ -13610,7 +13617,7 @@ if (window.currentVideo) {
 
 // Start the comments query immediately and in parallel with post details,
 // media authorization and view/like refreshes. This removes the old serial wait.
-const commentsLoadPromise = !restoringExistingComments
+const commentsLoadPromise = (!restoringExistingComments || commentsPostChanged)
     ? loadComments(postId)
     : Promise.resolve(true);
 
@@ -13989,7 +13996,7 @@ return;
 // LOAD COMMENTS  
 // ==========================================
 
-if (!restoringExistingComments) {
+if (!restoringExistingComments || commentsPostChanged) {
     await commentsLoadPromise;
 }
 
@@ -14073,6 +14080,11 @@ if (commentsBody) {
 
 
 async function loadComments(postId) {
+
+    const commentsContainerForPost = document.getElementById("panelComments");
+    if (commentsContainerForPost) {
+        commentsContainerForPost.dataset.postId = String(postId);
+    }
 
     // =====================================================
     // CAPTURE THIS COMMENTS SESSION
@@ -14176,11 +14188,17 @@ async function loadComments(postId) {
 
         } else if (commentSort === "liked") {
 
+            // Most liked first; newest comment breaks equal-like ties.
             query =
-                query.order(
-                    "likes_count",
-                    { ascending: false }
-                );
+                query
+                    .order(
+                        "likes_count",
+                        { ascending: false }
+                    )
+                    .order(
+                        "created_at",
+                        { ascending: false }
+                    );
 
         }
 
@@ -20045,30 +20063,79 @@ async function deleteComment(commentId) {
 
 }
 
+// Supabase timestamps without an explicit timezone are treated as UTC.
+// This prevents a timezone-less UTC value from being parsed as device-local
+// time (which would make Kenyan timestamps appear exactly 3 hours too old).
+function parseSocialTimestamp(value) {
+    if (value instanceof Date) {
+        return new Date(value.getTime());
+    }
+
+    if (typeof value === "number") {
+        return new Date(value);
+    }
+
+    if (typeof value !== "string" || !value.trim()) {
+        return new Date(NaN);
+    }
+
+    const timestamp = value.trim();
+    const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp);
+
+    return new Date(hasTimezone ? timestamp : timestamp + "Z");
+}
+
 function formatCommentTime(date) {
 
-    const seconds = Math.floor(
-        (Date.now() - new Date(date).getTime()) / 1000
+    const postedAt = parseSocialTimestamp(date);
+
+    if (Number.isNaN(postedAt.getTime())) {
+        return "Time unavailable";
+    }
+
+    // Exact local date and time, using the device's timezone.
+    const exactTime = postedAt.toLocaleString(undefined, {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit"
+    });
+
+    const seconds = Math.max(
+        0,
+        Math.floor((Date.now() - postedAt.getTime()) / 1000)
     );
 
-    if (seconds < 60) return "now";
+    let relativeTime = "now";
 
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return minutes + "m";
+    if (seconds >= 60) {
+        const minutes = Math.floor(seconds / 60);
 
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return hours + "h";
+        if (minutes < 60) {
+            relativeTime = minutes + "m ago";
+        } else {
+            const hours = Math.floor(minutes / 60);
 
-    const days = Math.floor(hours / 24);
-    if (days < 7) return days + "d";
+            if (hours < 24) {
+                relativeTime = hours + "h ago";
+            } else {
+                const days = Math.floor(hours / 24);
 
-    const weeks = Math.floor(days / 7);
-    if (weeks < 4) return weeks + "w";
+                if (days < 7) {
+                    relativeTime = days + "d ago";
+                } else if (days < 28) {
+                    relativeTime = Math.floor(days / 7) + "w ago";
+                } else if (days < 365) {
+                    relativeTime = Math.floor(days / 30) + "mo ago";
+                } else {
+                    relativeTime = Math.floor(days / 365) + "y ago";
+                }
+            }
+        }
+    }
 
-    const months = Math.floor(days / 30);
-    if (months < 12) return months + "mo";
-
-    return Math.floor(days / 365) + "y";
+    return `${exactTime} (${relativeTime})`;
 }
 
 // =====================================================
@@ -24970,6 +25037,11 @@ window.uploadVoiceComment = async function (blob) {
     // UPLOAD
     // =================================================
 
+    // Store each recording inside the authenticated user's own folder.
+    // Storage RLS will require this exact folder prefix on upload.
+    const voiceStoragePath =
+        `${session.user.id}/${fileName}`;
+
     let uploadResult;
 
     try {
@@ -24979,7 +25051,7 @@ window.uploadVoiceComment = async function (blob) {
                 .storage
                 .from("voice-notes")
                 .upload(
-                    fileName,
+                    voiceStoragePath,
                     blob,
                     {
                         upsert: false,
@@ -25044,7 +25116,7 @@ window.uploadVoiceComment = async function (blob) {
     // =================================================
 
     const voiceUrl =
-        window.getCanonicalStorageUrl("voice-notes", fileName);
+        window.getCanonicalStorageUrl("voice-notes", voiceStoragePath);
 
     const urlData = {
         publicUrl: voiceUrl
@@ -28448,8 +28520,12 @@ if (reactionPopup) {
 // -----------------------------------------
 // CLEAR REACTION RETURN STATE
 // -----------------------------------------
-
-window.reactionProfileReturn = null;
+// When a second post's comments are opened from the profile reached through
+// a comment reaction, keep the original reaction destination (Post A).
+// It is needed when the user closes Post B and returns to that profile.
+if (window.commentsOpenedFrom !== "profile") {
+    window.reactionProfileReturn = null;
+}
 
 // -----------------------------------------
 // CLEAR REACTION USER CACHE
@@ -28903,36 +28979,42 @@ window.restoreCommentsFromProfile = async function () {
         // DO NOT RELOAD IF COMMENTS ARE ALREADY THERE
   // =================================================
 
+        const commentsBelongToReturningPost =
+            String(panelComments.dataset.postId || "") === String(postId);
+
         const existingComments =
             panelComments.querySelectorAll(
                 '[id^="comment-"]'
             );
 
-        if (
-            existingComments.length === 0
-        ) {
+        if (!commentsBelongToReturningPost || existingComments.length === 0) {
 
             console.log(
-                "📥 No existing comments — loading exact post"
+                "📥 Loading comments for exact returning post:",
+                postId,
+                "previous post:",
+                panelComments.dataset.postId || "none"
             );
 
-    // ---------------------------------------------
-            // RESET ONLY THE COMMENTS PAGINATION
-    // ---------------------------------------------
+            // Remove every comment belonging to the previously viewed post.
+            panelComments.dataset.postId = String(postId);
+            panelComments.innerHTML = '<div class="comments-loading-state" style="padding:24px;text-align:center;color:#aaa;">Loading comments...</div>';
 
             commentsPage = 0;
+            hasMoreComments = true;
+            loadingComments = false;
+            loadingCommentsSession = window.commentsSessionId;
+            window.replyPages = {};
+            window.loadingReplyParents = new Set();
+            window.expandedReplies = new Set();
 
-            hasMoreComments =
-                true;
-
-            await loadComments(
-                postId
-            );
+            await loadComments(postId);
 
         } else {
 
             console.log(
-                "✅ Existing comments preserved:",
+                "✅ Existing comments belong to the correct post:",
+                postId,
                 existingComments.length
             );
 
