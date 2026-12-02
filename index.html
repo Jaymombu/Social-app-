@@ -60133,11 +60133,12 @@ https://instagram.com/yourname"></textarea>
   const now=Date.now(),lookback=now-90*24*60*60*1000,week=7*24*60*60*1000;
   const eventsByPost=new Map();
   for(const event of (engagementEvents||[])){
-   // Count the original engagement action, not its later removal.
-   if(event.event_action && event.event_action!=='engaged')continue;
+   // Keep both engagement and removal events so the first-week total is a
+   // net count as it stood at the end of that seven-day measurement window.
    const key=String(event.post_id);if(!eventsByPost.has(key))eventsByPost.set(key,[]);
    const stamp=new Date(event.occurred_at||event.created_at||'').getTime();
-   if(Number.isFinite(stamp))eventsByPost.get(key).push(stamp);
+   const delta=event.event_action==='removed'?-1:1;
+   if(Number.isFinite(stamp))eventsByPost.get(key).push({stamp,delta});
   }
   const mature=[];
   for(const post of (posts||[])){
@@ -60145,7 +60146,9 @@ https://instagram.com/yourname"></textarea>
    const published=new Date(post.created_at||'').getTime();
    if(!Number.isFinite(published)||published<lookback||published+week>now)continue;
    const end=published+week;
-   const interactions=(eventsByPost.get(String(post.id))||[]).filter(t=>t>=published&&t<end).length;
+   const interactions=Math.max(0,(eventsByPost.get(String(post.id))||[])
+    .filter(e=>e.stamp>=published&&e.stamp<end)
+    .reduce((sum,e)=>sum+e.delta,0));
    const date=new Date(published);
    mature.push({day:date.getDay(),hour:date.getHours(),interactions,published});
   }
