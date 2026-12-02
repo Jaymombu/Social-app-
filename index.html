@@ -59744,7 +59744,7 @@ window.reportComment=id=>window.submitUserReport("comment",id);
     <div class="sa-card sa-insight-card"><div class="sa-chart-heading"><strong>Audience insights</strong><span>Aggregated audience activity · no viewer identities</span></div><div id="saAudienceInsights" class="sa-insight-content">Loading audience insights…</div></div>
     <div class="sa-card sa-insight-card"><div class="sa-chart-heading"><strong>Post performance</strong><span>Compare your strongest posts</span></div><div id="saPostPerformance" class="sa-insight-content">Loading post performance…</div></div>
    </div>
-   <div class="sa-card sa-insight-card" style="margin-top:14px"><div class="sa-chart-heading"><strong>⏰ Best time to post</strong><span>Based on when your posts received likes and comments · last 90 days</span></div><div id="saBestPostTimes" class="sa-insight-content">Analysing engagement times…</div></div>
+   <div class="sa-card sa-insight-card" style="margin-top:14px"><div class="sa-chart-heading"><strong>⏰ Best time to post</strong><span>Based on engagement per post and when you published · last 90 days</span></div><div id="saBestPostTimes" class="sa-insight-content">Analysing engagement times…</div></div>
    <div class="sa-card sa-goals-card"><div class="sa-chart-heading"><strong>Creator goals</strong><span>Personal targets saved on this device</span></div><div class="sa-goals-form"><label>Follower target<input id="saGoalFollowers" type="number" min="1" max="100000000" placeholder="e.g. 1000"></label><label>30-day views target<input id="saGoalViews" type="number" min="1" max="1000000000" placeholder="e.g. 5000"></label><button class="sa-btn" id="saSaveGoals" type="button">Save goals</button></div><div id="saGoalProgress" class="sa-goal-progress">Set a target to track your progress.</div></div>
    <div class="sa-report-actions"><button class="sa-btn" id="saExportCreatorReport" type="button">↓ Export creator report (PDF)</button><span>Opens a print-ready report. Choose “Save as PDF” in your browser.</span></div>
    <div class="sa-chart-period" aria-label="Chart date range">
@@ -60126,27 +60126,34 @@ https://instagram.com/yourname"></textarea>
   const totalUnique=rows.reduce((n,r)=>n+(Number(r.unique_viewers)||0),0);
   const days=rows.length;
   const activity=best?new Date(String(best.day).slice(0,10)+'T12:00:00Z').toLocaleDateString(undefined,{weekday:'long'}):'—';
-  host.innerHTML=`<div class="sa-insight-metric"><span>Best day by viewing sessions</span><strong>${safeText(activity)}</strong></div><div class="sa-insight-metric"><span>Viewing sessions in period</span><strong>${totalViews.toLocaleString()}</strong></div><div class="sa-insight-metric"><span>Daily unique-viewer counts summed</span><strong>${totalUnique.toLocaleString()}</strong></div><div class="sa-insight-metric"><span>Days in report</span><strong>${days}</strong></div><p style="font-size:11px;color:#a99ab7;margin:9px 0 0">Daily unique counts are not deduplicated across the full period. Hour-of-day activity is not currently supplied by the timeline, so no best posting time is guessed.</p>`;
+  host.innerHTML=`<div class="sa-insight-metric"><span>Best day by viewing sessions</span><strong>${safeText(activity)}</strong></div><div class="sa-insight-metric"><span>Viewing sessions in period</span><strong>${totalViews.toLocaleString()}</strong></div><div class="sa-insight-metric"><span>Daily unique-viewer counts summed</span><strong>${totalUnique.toLocaleString()}</strong></div><div class="sa-insight-metric"><span>Days in report</span><strong>${days}</strong></div><p style="font-size:11px;color:#a99ab7;margin:9px 0 0">Daily unique counts are not deduplicated across the full period. Hour-of-day audience activity is not supplied by the timeline; the Best Time to Post estimate instead compares engagement with your posts’ publication day and hour.</p>`;
  }
- function renderBestPostTimes(likeRows,commentRows){
+ function renderBestPostTimes(posts,engagementByPost){
   const host=$('saBestPostTimes');if(!host)return;
-  const events=[...(likeRows||[]),...(commentRows||[])];
-  if(!events.length){host.textContent='Not enough engagement history yet. As people like and comment on your posts, your strongest posting windows will appear here.';return;}
-  const groups=new Map();
-  for(const item of events){
-   const date=new Date(item.created_at);
-   if(!Number.isFinite(date.getTime()))continue;
-   const day=date.getDay(),hour=date.getHours();
-   const key=day+'-'+hour;
-   if(!groups.has(key))groups.set(key,{day,hour,count:0,dates:new Set()});
-   const group=groups.get(key);group.count++;group.dates.add(date.toLocaleDateString());
+  const cutoff=Date.now()-90*24*60*60*1000;
+  const groups=new Map();let eligiblePosts=0,totalInteractions=0;
+  for(const post of (posts||[])){
+   const published=new Date(post.created_at||'');
+   if(!Number.isFinite(published.getTime())||published.getTime()<cutoff)continue;
+   eligiblePosts++;
+   const day=published.getDay(),hour=published.getHours(),key=day+'-'+hour;
+   if(!groups.has(key))groups.set(key,{day,hour,posts:0,interactions:0,dates:new Set()});
+   const group=groups.get(key);group.posts++;
+   group.interactions+=Number(engagementByPost.get(String(post.id))||0);
+   group.dates.add(published.toLocaleDateString());
   }
-  const ranked=[...groups.values()].filter(x=>x.count>=8&&x.dates.size>=3).sort((a,b)=>b.count-a.count).slice(0,3);
+  if(!eligiblePosts){host.textContent='Publish a post to start building your best-time insight. We compare engagement per post with its publication day and hour over the last 90 days.';return;}
+  for(const group of groups.values())totalInteractions+=group.interactions;
+  if(!totalInteractions){host.textContent=`We are tracking ${eligiblePosts} recent ${eligiblePosts===1?'post':'posts'}, but no likes or comments have been recorded yet. Your first engagement will start the posting-time insight.`;return;}
+  const ranked=[...groups.values()].filter(x=>x.interactions>0).sort((a,b)=>{
+   const avgA=a.interactions/a.posts,avgB=b.interactions/b.posts;
+   return avgB-avgA||b.interactions-a.interactions||b.posts-a.posts;
+  }).slice(0,3);
   const zone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'device local time';}catch(e){return 'device local time';}})();
-  if(!ranked.length){host.textContent='We are collecting data, but there are not yet enough likes and comments across different dates to recommend a reliable posting window. Keep posting; this insight updates as engagement comes in.';return;}
   const dayNames=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
   const timeLabel=h=>{const start=new Date(2000,0,1,h,0),end=new Date(2000,0,1,(h+1)%24,0);const fmt=d=>d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});return fmt(start)+'–'+fmt(end);};
-  host.innerHTML=ranked.map((x,i)=>`<div class="sa-insight-metric"><span>${i===0?'⭐ Best window':`#${i+1}`} · ${dayNames[x.day]}<br><small style="color:#a99ab7">${timeLabel(x.hour)} · ${x.dates.size} different days</small></span><strong>${x.count.toLocaleString()} interactions</strong></div>`).join('')+`<p style="font-size:11px;color:#a99ab7;margin:9px 0 0">Times use your device timezone (${safeText(zone)}). This is an estimate from likes and comments received, not a live online-audience forecast. Recommendations require at least 8 interactions across 3 different dates.</p>`;
+  const enough=eligiblePosts>=5&&new Set((posts||[]).filter(p=>{const d=new Date(p.created_at||'');return Number.isFinite(d.getTime())&&d.getTime()>=cutoff;}).map(p=>new Date(p.created_at).toLocaleDateString())).size>=3;
+  host.innerHTML=ranked.map((x,i)=>{const average=x.interactions/x.posts;return `<div class="sa-insight-metric"><span>${i===0?'⭐ Strongest signal':`#${i+1}`} · ${dayNames[x.day]}<br><small style="color:#a99ab7">${timeLabel(x.hour)} · ${x.posts} ${x.posts===1?'post':'posts'} · ${x.dates.size} publish date${x.dates.size===1?'':'s'}</small></span><strong>${average.toFixed(1)} avg. interactions/post</strong></div>`;}).join('')+`<p style="font-size:11px;color:#a99ab7;margin:9px 0 0">${enough?'Based on recent post performance; keep testing these windows as more posts are published.':'Early signal only: limited post history, so treat these windows as a starting point rather than a reliable prediction.'} Times use your device timezone (${safeText(zone)}). Each post is counted once and likes plus visible comments are averaged per post. This is a performance estimate, not a live audience forecast.</p>`;
  }
  function renderPostPerformance(posts,viewsByPost,likesFor){
   const host=$('saPostPerformance');if(!host)return;
@@ -60269,27 +60276,29 @@ https://instagram.com/yourname"></textarea>
    if(followersR.error)throw followersR.error;
 
    const postIds=allPosts.map(p=>p.id).filter(id=>id!==null&&id!==undefined);
-   // Collect only engagement timestamps for the creator's own posts. Actor IDs
-   // are never requested; the browser groups timestamps into local day/hour slots.
-   let timingLikes=[],timingComments=[];
+   // Aggregate recent engagement per creator post, without requesting actor IDs.
+   // The recommendation is grouped by each post's publication day/hour, not by
+   // the time a viewer happened to like or comment.
    try{
+    const engagementByPost=new Map();
     if(postIds.length){
      const since=new Date(Date.now()-90*24*60*60*1000).toISOString();
      for(let i=0;i<postIds.length;i+=200){
       const ids=postIds.slice(i,i+200);
       const [likesResult,commentsResult]=await Promise.all([
-       sb.from('post_likes').select('created_at').in('post_id',ids).gte('created_at',since).order('created_at',{ascending:false}).limit(5000),
-       sb.from('comments').select('created_at').in('post_id',ids).eq('hidden',false).gte('created_at',since).order('created_at',{ascending:false}).limit(5000)
+       sb.from('post_likes').select('post_id').in('post_id',ids).gte('created_at',since).limit(10000),
+       sb.from('comments').select('post_id').in('post_id',ids).eq('hidden',false).gte('created_at',since).limit(10000)
       ]);
       if(likesResult.error)throw likesResult.error;
       if(commentsResult.error)throw commentsResult.error;
-      timingLikes.push(...(likesResult.data||[]));timingComments.push(...(commentsResult.data||[]));
+      for(const row of (likesResult.data||[])){const key=String(row.post_id);engagementByPost.set(key,(engagementByPost.get(key)||0)+1);}
+      for(const row of (commentsResult.data||[])){const key=String(row.post_id);engagementByPost.set(key,(engagementByPost.get(key)||0)+1);}
      }
     }
-    renderBestPostTimes(timingLikes,timingComments);
+    renderBestPostTimes(allPosts,engagementByPost);
    }catch(timingError){
     console.warn('Creator best-time analysis is unavailable:',timingError);
-    message('saBestPostTimes','Engagement timing could not be loaded. Check likes/comments access and refresh Creator Studio.');
+    message('saBestPostTimes','Post timing insights could not be loaded. Check likes/comments access and refresh Creator Studio.');
    }
    // Creator analytics come from the secure aggregate RPC. This avoids
    // PostgREST row limits and never exposes individual viewer identities.
