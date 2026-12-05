@@ -39547,7 +39547,7 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
         .eq("user_id", session.user.id)
         .maybeSingle();
       if (!savedAttemptError && savedAttempt &&
-          ["failed", "cancelled", "canceled", "rejected", "expired"].includes(String(savedAttempt.status || "").toLowerCase())) {
+          !["pending", "initiated"].includes(String(savedAttempt.status || "").toLowerCase())) {
         try { localStorage.removeItem(premiumPendingKey); } catch (_) {}
         premiumPendingPayment = null;
       } else if (!savedAttemptError && !savedAttempt) {
@@ -39783,10 +39783,38 @@ screen.querySelector("#socialPremiumContinue")?.addEventListener("click", async 
         status.textContent = recoveryData.message || "The previous M-Pesa request was cancelled or failed. You can safely start a new payment.";
         button.textContent = "Continue to payment";
       } else if (recoveryError || recoveryData?.success !== true || recoveryData?.activated !== true) {
-        const message = recoveryData?.error || recoveryData?.message || recoveryError?.message || "Daraja has not confirmed the payment yet.";
-        status.style.background = "#302610";
-        status.style.color = "#ffe0a3";
-        status.textContent = "Existing payment is still pending: " + message + " Do not pay again. Try checking again later.";
+        // A failed/cancelled attempt must never remain labelled as pending just
+        // because the recovery Edge Function returned an HTTP error. Re-check
+        // the authoritative attempt row and clear only terminal/non-pending rows.
+        let terminalAttempt = false;
+        try {
+          const { data: latestAttempt, error: latestAttemptError } = await supabase
+            .from("premium_payment_attempts")
+            .select("id,status")
+            .eq("id", premiumPendingPayment.paymentAttemptId)
+            .eq("user_id", session.user.id)
+            .maybeSingle();
+          if (!latestAttemptError) {
+            const latestStatus = String(latestAttempt?.status || "").toLowerCase();
+            terminalAttempt = !latestAttempt ||
+              ["failed", "cancelled", "canceled", "rejected", "expired", "succeeded", "success", "completed"].includes(latestStatus);
+          }
+        } catch (attemptStatusError) {
+          console.warn("Could not verify saved Premium attempt status", attemptStatusError);
+        }
+        if (terminalAttempt) {
+          try { localStorage.removeItem(premiumPendingKey); } catch (_) {}
+          premiumPendingPayment = null;
+          status.style.background = "#302610";
+          status.style.color = "#ffe0a3";
+          status.textContent = "The previous payment request is no longer pending. If it was cancelled or failed, no payment was completed. You can safely start a new payment.";
+          button.textContent = "Continue to payment";
+        } else {
+          const message = recoveryData?.error || recoveryData?.message || recoveryError?.message || "Daraja has not confirmed the payment yet.";
+          status.style.background = "#302610";
+          status.style.color = "#ffe0a3";
+          status.textContent = "Existing payment is still pending: " + message + " Do not pay again. Try checking again later.";
+        }
       } else {
         try { localStorage.removeItem(premiumPendingKey); } catch (_) {}
         premiumPendingPayment = null;
