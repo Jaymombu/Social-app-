@@ -29919,6 +29919,14 @@ ${escapeHtml(profile.bio)}
                     >
                         Subscribe · KSh ${Number(profile.creator_subscription_price_kes)} / ${Number(profile.creator_subscription_duration_days)} days
                     </button>
+                    <button
+                        id="profileCreatorPaymentStatusButton"
+                        type="button"
+                        onclick="event.preventDefault();event.stopPropagation();window.checkCreatorStkStatus('${String(userId)}')"
+                        style="padding:9px 12px;border:1px solid #8a2be2;border-radius:9px;background:transparent;color:inherit;font-weight:700;cursor:pointer;"
+                    >
+                        Check last M-Pesa request
+                    </button>
                     `
                             : ""
                     }
@@ -39193,6 +39201,61 @@ window.savePrivacySettings = async function () {
 // The server loads the creator's saved price/duration and the trusted
 // administrator Daraja merchant receiver. The client never activates access.
 // =====================================================
+// Read-only Safaricom STK status check for the latest creator subscription attempt.
+// This does not create a new payment request or grant subscription access.
+window.checkCreatorStkStatus = async function (creatorId) {
+  const button = document.getElementById("profileCreatorPaymentStatusButton");
+  const originalText = button?.textContent || "Check last M-Pesa request";
+  if (!session?.user?.id) {
+    alert("Please log in before checking a creator payment.");
+    return;
+  }
+  if (!creatorId || String(creatorId) === String(session.user.id)) {
+    alert("Choose another creator's profile to check its subscription payment.");
+    return;
+  }
+  try {
+    if (button) { button.disabled = true; button.textContent = "Checking Safaricom…"; }
+    const client = window.supabase || supabase;
+    const { data: authData, error: authError } = await client.auth.getSession();
+    if (authError) throw authError;
+    const accessToken = authData?.session?.access_token;
+    if (!accessToken) throw new Error("Your session expired. Please sign in again.");
+    const response = await fetch(
+      "https://kixxdbkfvigunvxbvmfy.supabase.co/functions/v1/query-creator-stk-status",
+      {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${accessToken}`,
+          "apikey": client.supabaseKey,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ creator_id: creatorId })
+      }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const messages = {
+        attempt_or_checkout_not_found: "No creator payment attempt was found for this account and creator.",
+        daraja_oauth_failed: "Safaricom authentication failed. The payment credentials or sandbox connection need checking.",
+        receiver_not_configured: "The M-Pesa receiving shortcode is not configured correctly."
+      };
+      throw new Error(messages[data?.error] || data?.message || data?.error || `Status check failed (${response.status}).`);
+    }
+    const code = data?.result_code;
+    const description = data?.result_description || data?.response_description || "Safaricom returned no status description.";
+    const status = code === null || code === undefined
+      ? "Safaricom has not returned a final result for this request yet."
+      : `Safaricom result code: ${code}.`;
+    alert(`Latest creator M-Pesa request\n\n${status}\n${description}\n\nDatabase status: ${data?.attempt_status || "unknown"}\nCreated: ${data?.created_at || "unknown"}\n\nThis check does not send another payment prompt.`);
+  } catch (e) {
+    console.error("Creator STK status check failed", e);
+    alert(e?.message || "Could not check the M-Pesa request status.");
+  } finally {
+    if (button?.isConnected) { button.disabled = false; button.textContent = originalText; }
+  }
+};
+
 window.subscribeToCreator = async function (creatorId) {
   if (!session?.user?.id) {
     alert("Please log in before subscribing to a creator.");
