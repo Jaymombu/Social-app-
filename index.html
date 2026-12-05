@@ -7021,7 +7021,7 @@ window.getCanonicalStorageUrl = function(bucket, path) {
   return supabase.storage.from(bucket).getPublicUrl(value).data?.publicUrl || "";
 };
 
-window.getAuthorizedStorageUrl = async function(bucket, value, expiresIn = 3600) {
+window.getAuthorizedStorageUrl = async function(bucket, value, expiresIn = 300) {
   if (!bucket || !value) return "";
 
   let raw = String(value).trim();
@@ -7067,7 +7067,7 @@ window.getAuthorizedStorageUrl = async function(bucket, value, expiresIn = 3600)
   // same authorized URL instead of asking Storage to sign the same object
   // again. Keep a safety margin so URLs are never reused right at expiry.
   window.__socialAppSignedUrlCache = window.__socialAppSignedUrlCache || new Map();
-  const signedCacheKey = `${bucket}|${raw}`;
+  const signedCacheKey = `${bucket}|${raw}|${Number(expiresIn) || 300}`;
   const cachedSigned = window.__socialAppSignedUrlCache.get(signedCacheKey);
   if (cachedSigned && cachedSigned.expiresAt > Date.now() + 60000) {
     return cachedSigned.url;
@@ -7086,7 +7086,7 @@ window.getAuthorizedStorageUrl = async function(bucket, value, expiresIn = 3600)
   const signedUrl = data.signedUrl;
   window.__socialAppSignedUrlCache.set(signedCacheKey, {
     url: signedUrl,
-    expiresAt: Date.now() + Math.max(60000, (Number(expiresIn) || 3600) * 1000)
+    expiresAt: Date.now() + ((Number(expiresIn) || 300) * 1000)
   });
 
   return signedUrl;
@@ -19918,33 +19918,62 @@ async function deleteComment(commentId) {
     );
 
     // ==========================================
-    // SOFT DELETE
+    // DELETE OR MODERATE THROUGH AUTHORIZED PATH
+    // Comment authors may permanently delete their own rows (RLS).
+    // Post owners hide comments through the moderation RPC so the
+    // hidden-update guard and engagement-event trigger both run.
     // ==========================================
 
-    const {
-        data: updatedComment,
-        error: updateError
-    } = await supabase
-        .from("comments")
-        .update({
-            hidden: true
-        })
-        .eq("id", exactId)
-        .select(`
-            id,
-            parent_id,
-            hidden
-        `)
-        .maybeSingle();
+    let updatedComment = null;
+    let deleteError = null;
 
-    if (updateError) {
+    if (isCommentOwner) {
+
+        const { data: deletedComment, error } = await supabase
+            .from("comments")
+            .delete()
+            .eq("id", exactId)
+            .select("id, parent_id")
+            .maybeSingle();
+
+        deleteError = error;
+        if (!error && deletedComment) {
+            updatedComment = {
+                id: deletedComment.id,
+                parent_id: deletedComment.parent_id,
+                hidden: true,
+                permanently_deleted: true
+            };
+        }
+
+    } else if (isCurrentPostOwner) {
+
+        const { data: moderationResult, error } = await supabase
+            .rpc("set_comment_hidden", {
+                p_comment_id: Number(exactId),
+                p_hidden: true
+            });
+
+        deleteError = error;
+        if (!error && moderationResult?.success && moderationResult.hidden === true) {
+            updatedComment = {
+                id: exactId,
+                parent_id: moderationResult.parent_id,
+                hidden: true,
+                permanently_deleted: false
+            };
+        }
+
+    }
+
+    if (deleteError) {
 
         console.error(
             "❌ DELETE FAILED:",
-            updateError
+            deleteError
         );
 
-        alert("Could not delete comment.");
+        alert(deleteError.message || "Could not delete comment.");
 
         return;
     }
@@ -19952,9 +19981,11 @@ async function deleteComment(commentId) {
     if (!updatedComment) {
 
         console.error(
-            "❌ Nothing was updated for:",
+            "❌ No comment was deleted or hidden:",
             exactId
         );
+
+        alert("Could not delete comment. Check your permissions and try again.");
 
         return;
     }
@@ -39199,14 +39230,35 @@ Enter the M-Pesa number that should receive the payment prompt:`);
   }
 
   try {
-    const { data, error } = await supabase.functions.invoke("create-creator-subscription-payment", {
-      body: { creator_id: creatorId, phone }
-    });
-    if (error) throw error;
+    // Keep the checkout request alive briefly if the user closes the page/app
+    // immediately after tapping Subscribe. Once Daraja accepts the STK request,
+    // the server-side Safaricom callback handles verification and activation;
+    // this page does not need to remain open.
+    const client = window.supabase || supabase;
+    const { data: authData, error: authError } = await client.auth.getSession();
+    if (authError) throw authError;
+    const accessToken = authData?.session?.access_token;
+    if (!accessToken) throw new Error("Your session expired. Please sign in again.");
+
+    const response = await fetch(
+      "https://kixxdbkfvigunvxbvmfy.supabase.co/functions/v1/create-creator-subscription-payment",
+      {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${accessToken}`,
+          "apikey": client.supabaseKey,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ creator_id: creatorId, phone }),
+        keepalive: true
+      }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data?.message || data?.error || `Payment request failed (${response.status}).`);
     if (data?.status === "initiated" || data?.status === "pending") {
       alert(`${data.message || "M-Pesa request submitted."}
 
-Your creator subscription will activate only after the server verifies the payment. Do not pay again while this request is pending.`);
+Your creator subscription will activate only after the server verifies the payment. You may close SocialApp after the request is accepted. Do not pay again while this request is pending.`);
       return;
     }
     throw new Error(data?.message || data?.error || "Could not start creator subscription payment.");
@@ -60778,7 +60830,7 @@ https://instagram.com/yourname"></textarea>
  async function portfolioMediaForExport(bucket,value,kind){
   if(!value)return '';
   try{
-   const signed=await window.getAuthorizedStorageUrl(bucket,value,604800);
+   const signed=await window.getAuthorizedStorageUrl(bucket,value,300);
    if(!signed)return '';
    // Embed reasonably sized files so exported portfolios remain self-contained.
    const response=await fetch(signed);
