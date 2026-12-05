@@ -13051,6 +13051,28 @@ let commentsTypingChannel = null;
 let commentSort = "top";
 let commentFilter = "all";
 
+// Show the per-post hidden-comments control only to this post's owner or admin.
+window.refreshHiddenCommentsButton = async function () {
+    const button = document.getElementById("showHiddenCommentsBtn");
+    if (!button) return;
+    button.style.display = "none";
+    try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.user?.id || !window.currentPostId) return;
+        const isPostOwner =
+            String(window.currentPostOwnerId || "") === String(session.user.id);
+        const isAdmin = typeof window.isAdmin === "function"
+            ? (await window.isAdmin(true)) === true
+            : false;
+        if (String(window.currentPostId) && (isPostOwner || isAdmin)) {
+            button.style.display = "inline-flex";
+        }
+    } catch (error) {
+        console.warn("Could not check hidden-comment access:", error);
+    }
+};
+
+
 window.replyDepth = "parent";
 
 let selectedCommentMedia = null;
@@ -13531,6 +13553,12 @@ if (!restoringExistingComments) {
 
 if (!restoringExistingComments) {
 
+    // Every post opens its own normal comments view by default.
+    commentFilter = "all";
+    document.querySelectorAll(".commentFilter").forEach(button => {
+        button.classList.toggle("active", button.dataset.filter === "all");
+    });
+
     replyingToComment = null;
     replyingToUserId = null;
 
@@ -13616,6 +13644,9 @@ if (myCommentsSession !== window.commentsSessionId) {
 
 window.currentPostOwnerId =  
     post?.user_id || null;  
+
+window.refreshHiddenCommentsButton?.();
+
 
 
 console.log(  
@@ -13879,7 +13910,7 @@ window.__socialAppCommentsPollTimer = window.setInterval(async () => {
             .from("comments")
             .select("id, parent_id")
             .eq("post_id", liveCommentsPostId)
-            .eq("hidden", false)
+            .eq("hidden", commentFilter === "hidden")
             .order("created_at", { ascending: false })
             .limit(50);
 
@@ -14072,7 +14103,7 @@ async function loadComments(postId) {
             )
             `)
             .eq("post_id", postId)
-            .eq("hidden", false);
+            .eq("hidden", commentFilter === "hidden");
 
 
         if (commentSort === "top") {
@@ -14373,11 +14404,9 @@ async function loadComments(postId) {
         }
 
 
-        const html =
-            renderCommentsList(
-                filtered,
-                myId
-            );
+        const html = commentFilter === "hidden"
+            ? filtered.map(comment => renderComment(comment, myId)).join("")
+            : renderCommentsList(filtered, myId);
 
 
         // =====================================================
@@ -43628,6 +43657,16 @@ Pinned
 
 <button class="commentFilter" data-filter="media">
 Voice
+</button>
+
+<button
+    id="showHiddenCommentsBtn"
+    class="commentFilter"
+    data-filter="hidden"
+    type="button"
+    style="display:none;"
+>
+    Hidden comments
 </button>
 
 </div>
