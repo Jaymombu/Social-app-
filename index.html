@@ -39353,6 +39353,30 @@ window.__watchSocialPremiumPayment = async function (userId, paymentAttemptId, s
       try {
         const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
         if (sessionError || sessionData?.session?.user?.id !== watcherKey) return false;
+
+        // Stop watching immediately when the server has already marked this
+        // attempt failed/cancelled. A terminal attempt must not sit in the
+        // browser as "pending" for the full five-minute watcher window.
+        const { data: attemptRow, error: attemptStatusError } = await supabase
+          .from("premium_payment_attempts")
+          .select("status")
+          .eq("id", String(paymentAttemptId))
+          .eq("user_id", watcherKey)
+          .maybeSingle();
+        if (!attemptStatusError) {
+          const attemptStatus = String(attemptRow?.status || "").toLowerCase();
+          if (!attemptRow || ["failed", "cancelled", "canceled", "rejected", "expired"].includes(attemptStatus)) {
+            try { localStorage.removeItem(pendingKey); } catch (_) {}
+            if (statusElement?.isConnected) {
+              statusElement.style.display = "block";
+              statusElement.style.background = "#302610";
+              statusElement.style.color = "#ffe0a3";
+              statusElement.textContent = "The previous M-Pesa payment failed or was cancelled. No Premium subscription was activated. You can safely start a new payment.";
+            }
+            return false;
+          }
+        }
+
         const { data: entitlement, error } = await supabase.rpc("has_active_premium_subscription");
         if (!error && (entitlement === true || entitlement?.has_active_premium_subscription === true)) {
           try { localStorage.removeItem(pendingKey); } catch (_) {}
@@ -39596,6 +39620,41 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
           diagnosticStatus.textContent = "STK diagnostic failed: " + (diagnosticError?.message || "Unknown error") + ". No new payment was initiated.";
         }
       } finally {
+        // A diagnostic failure (including Safaricom HTTP 429) must not leave
+        // the main Premium button spinning. Re-check SocialApp's own attempt
+        // status: terminal attempts can be cleared; unresolved attempts remain
+        // protected and expose only the status/recovery action, never a new STK.
+        const primaryPaymentButton = screen.querySelector("#socialPremiumContinue");
+        let terminalAttempt = false;
+        try {
+          const { data: latestAttempt, error: latestAttemptError } = await supabase
+            .from("premium_payment_attempts")
+            .select("id,status")
+            .eq("id", attemptId)
+            .eq("user_id", session.user.id)
+            .maybeSingle();
+          if (!latestAttemptError) {
+            const latestStatus = String(latestAttempt?.status || "").toLowerCase();
+            terminalAttempt = !latestAttempt ||
+              ["failed", "cancelled", "canceled", "rejected", "expired"].includes(latestStatus);
+          }
+        } catch (statusCheckError) {
+          console.warn("Could not refresh payment status after STK diagnosis", statusCheckError);
+        }
+        if (terminalAttempt) {
+          try { localStorage.removeItem(premiumPendingKey); } catch (_) {}
+          premiumPendingPayment = null;
+          if (primaryPaymentButton) {
+            primaryPaymentButton.disabled = false;
+            primaryPaymentButton.textContent = "Continue to payment";
+          }
+          if (diagnosticStatus) {
+            diagnosticStatus.textContent += "\nSocialApp confirms this attempt is no longer pending. You can start a new payment.";
+          }
+        } else if (primaryPaymentButton && premiumPendingPayment?.paymentAttemptId === attemptId) {
+          primaryPaymentButton.disabled = false;
+          primaryPaymentButton.textContent = "Check payment status";
+        }
         stkDiagnosticButton.disabled = false;
         stkDiagnosticButton.textContent = previousText;
       }
@@ -39663,10 +39722,30 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
     }
     const pendingContinueButton = screen.querySelector("#socialPremiumContinue");
     if (pendingContinueButton) pendingContinueButton.textContent = "Check payment status";
-    window.__watchSocialPremiumPayment(session.user.id, premiumPendingPayment.paymentAttemptId, pendingStatus, screen).then(confirmed => {
-      if (confirmed && screen.isConnected) {
-        const continueButton = screen.querySelector("#socialPremiumContinue");
+    window.__watchSocialPremiumPayment(session.user.id, premiumPendingPayment.paymentAttemptId, pendingStatus, screen).then(async confirmed => {
+      if (!screen.isConnected) return;
+      const continueButton = screen.querySelector("#socialPremiumContinue");
+      if (confirmed) {
         if (continueButton) { continueButton.disabled = false; continueButton.textContent = "Premium active"; }
+        return;
+      }
+      // If the watcher stopped because the database already has a terminal
+      // failure, release the old local hint and restore the normal checkout.
+      try {
+        const { data: latestAttempt, error: latestAttemptError } = await supabase
+          .from("premium_payment_attempts")
+          .select("id,status")
+          .eq("id", premiumPendingPayment.paymentAttemptId)
+          .eq("user_id", session.user.id)
+          .maybeSingle();
+        const latestStatus = String(latestAttempt?.status || "").toLowerCase();
+        if (!latestAttemptError && (!latestAttempt || ["failed", "cancelled", "canceled", "rejected", "expired"].includes(latestStatus))) {
+          try { localStorage.removeItem(premiumPendingKey); } catch (_) {}
+          premiumPendingPayment = null;
+          if (continueButton) { continueButton.disabled = false; continueButton.textContent = "Continue to payment"; }
+        }
+      } catch (statusCheckError) {
+        console.warn("Could not refresh Premium status after watcher stopped", statusCheckError);
       }
     }).catch(error => console.warn("Could not resume Premium payment verification", error));
   }
@@ -40024,9 +40103,36 @@ if (payment_method === "mpesa" && !phone_number) {
         close();
       }
     } else if (screen.isConnected) {
-      status.style.background = "#302610";
-      status.style.color = "#ffe0a3";
-      status.textContent = "Payment is still being verified. You may safely close this screen. Do not pay again; reopen Premium later to check your status.";
+      // The watcher can finish without activation because Safaricom has not
+      // confirmed a result. Inspect the attempt row so a callback-marked failure
+      // is not left in local storage as a permanent pending checkout.
+      let terminalAttempt = false;
+      try {
+        const { data: latestAttempt, error: latestAttemptError } = await supabase
+          .from("premium_payment_attempts")
+          .select("id,status")
+          .eq("id", checkoutAttemptId)
+          .eq("user_id", checkoutSessionUserId)
+          .maybeSingle();
+        if (!latestAttemptError) {
+          const latestStatus = String(latestAttempt?.status || "").toLowerCase();
+          terminalAttempt = !latestAttempt ||
+            ["failed", "cancelled", "canceled", "rejected", "expired"].includes(latestStatus);
+        }
+      } catch (statusCheckError) {
+        console.warn("Could not refresh payment attempt after verification", statusCheckError);
+      }
+      if (terminalAttempt) {
+        try { localStorage.removeItem(premiumPendingKey); } catch (_) {}
+        premiumPendingPayment = null;
+        status.style.background = "#302610";
+        status.style.color = "#ffe0a3";
+        status.textContent = "The previous M-Pesa payment failed or was cancelled. No Premium subscription was activated. You can safely start a new payment.";
+      } else {
+        status.style.background = "#302610";
+        status.style.color = "#ffe0a3";
+        status.textContent = "Payment is not yet confirmed. Safaricom may still be processing the request. You may close this screen and check again later; do not start another payment until its status is confirmed.";
+      }
     }
 
     console.log("Premium payment initiated:", {
