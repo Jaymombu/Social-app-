@@ -40087,7 +40087,12 @@ if (payment_method === "mpesa" && !phone_number) {
       throw new Error("Could not save your M-Pesa number. Please try again.");
     }
 
-    const { data, error } = await supabase.functions.invoke(
+    // Record the start time so an attempt created by the server can be
+    // recovered if the browser loses or misreports the function response.
+    const paymentRequestStartedAt = Date.now();
+    let data;
+    let error;
+    ({ data, error } = await supabase.functions.invoke(
       "create-premium-payment",
       {
        body: {
@@ -40096,13 +40101,61 @@ if (payment_method === "mpesa" && !phone_number) {
   phone_number
 }
       }
-    );
+    ));
 
     if (error) {
       console.error("Premium payment function error:", error);
-      throw new Error(
-        error.message || "Could not contact the payment service."
-      );
+
+      // The Edge Function may have created the STK attempt successfully even
+      // when the client reports a transport/response error. Recover only an
+      // exact recent match for this account, plan and phone number. This is a
+      // read-only lookup: it never sends another STK request or changes status.
+      try {
+        const recoverySince = new Date(paymentRequestStartedAt - 45000).toISOString();
+        const { data: recoveryRows, error: recoveryError } = await supabase
+          .from("premium_payment_attempts")
+          .select("id,status,provider_reference,provider_payload,created_at")
+          .eq("user_id", session.user.id)
+          .eq("plan_code", plan_code)
+          .in("status", ["pending", "initiated"])
+          .not("provider_reference", "is", null)
+          .gt("created_at", recoverySince)
+          .order("created_at", { ascending: false })
+          .limit(5);
+
+        if (!recoveryError && Array.isArray(recoveryRows)) {
+          const normalizePhone = value => String(value || "").replace(/\D/g, "");
+          const requestedPhone = normalizePhone(phone_number);
+          const recoveredAttempt = recoveryRows.find(row => {
+            const storedPhone = normalizePhone(row?.provider_payload?.phoneNumber);
+            const createdAt = new Date(row?.created_at || 0).getTime();
+            return row?.id && row?.provider_reference &&
+              storedPhone === requestedPhone &&
+              Number.isFinite(createdAt) &&
+              createdAt >= paymentRequestStartedAt - 45000;
+          });
+
+          if (recoveredAttempt) {
+            console.warn("Recovered a recent Premium payment attempt after a client response error.");
+            data = {
+              success: true,
+              paymentAttemptId: recoveredAttempt.id,
+              customerMessage: "Your M-Pesa request was accepted. Check your phone for the payment prompt. Do not start another payment while this request is pending."
+            };
+            error = null;
+          }
+        } else if (recoveryError) {
+          console.warn("Could not look up a recent Premium payment attempt after the function response error:", recoveryError);
+        }
+      } catch (recoveryLookupError) {
+        console.warn("Premium payment attempt recovery lookup failed:", recoveryLookupError);
+      }
+
+      if (error) {
+        throw new Error(
+          error.message || "Could not contact the payment service."
+        );
+      }
     }
 
     if (!data || data.success !== true) {
