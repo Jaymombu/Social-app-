@@ -39526,6 +39526,7 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
       <div style="font-size:12px;color:#aaa;line-height:1.6;margin-bottom:18px;">Your Premium access activates only after the payment provider confirms payment to SocialApp's server. Never share your M-Pesa PIN or card security code in chat.</div>
       <div id="socialPremiumStatus" role="status" style="display:${active ? 'block' : 'none'};padding:12px;border-radius:10px;background:#12301e;color:#a7f3c0;margin-bottom:14px;">Your Premium subscription is active.</div>
       <button id="socialPremiumContinue" style="width:100%;padding:15px;border:0;border-radius:12px;background:#8a2be2;color:#fff;font-weight:800;font-size:16px;">${active ? 'Manage subscription' : 'Continue to payment'}</button>
+      <button id="socialPremiumStkDiagnostic" type="button" style="display:none;width:100%;padding:12px;margin-top:9px;border:1px solid #8a2be2;border-radius:12px;background:transparent;color:#d5aaff;font-weight:700;font-size:14px;">Diagnose existing M-Pesa request</button>
       <div style="font-size:11px;color:#777;text-align:center;margin-top:12px;">Payment confirmation is handled securely by SocialApp. You may close this screen while verification continues; do not pay again while a request is pending.</div>
     </section>`;
   document.body.appendChild(screen);
@@ -39534,6 +39535,72 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
   const premiumPendingKey = `socialapp_premium_pending_${session.user.id}`;
   let premiumPendingPayment = null;
   try { premiumPendingPayment = JSON.parse(localStorage.getItem(premiumPendingKey) || "null"); } catch (_) {}
+
+  // Read-only Safaricom diagnostic for an existing attempt. This calls only
+  // diagnose-premium-stk; it never creates a payment or activates Premium.
+  const stkDiagnosticButton = screen.querySelector("#socialPremiumStkDiagnostic");
+  if (stkDiagnosticButton) {
+    stkDiagnosticButton.addEventListener("click", async () => {
+      const attemptId = premiumPendingPayment?.paymentAttemptId;
+      if (!attemptId || premiumPendingPayment?.userId !== session.user.id) {
+        alert("No saved M-Pesa payment attempt is available to diagnose.");
+        return;
+      }
+      const previousText = stkDiagnosticButton.textContent;
+      stkDiagnosticButton.disabled = true;
+      stkDiagnosticButton.textContent = "Checking Safaricom…";
+      const diagnosticStatus = screen.querySelector("#socialPremiumStatus");
+      if (diagnosticStatus) {
+        diagnosticStatus.style.display = "block";
+        diagnosticStatus.style.background = "#182033";
+        diagnosticStatus.style.color = "#dbeafe";
+        diagnosticStatus.textContent = "Checking the saved M-Pesa request with Safaricom Sandbox. No new payment prompt will be sent.";
+      }
+      try {
+        const { data: diagnostic, error: diagnosticError } = await supabase.functions.invoke(
+          "diagnose-premium-stk",
+          { body: { payment_attempt_id: attemptId } }
+        );
+        if (diagnosticError) {
+          let detail = diagnosticError.message || "Diagnostic request failed.";
+          try {
+            const response = diagnosticError.context;
+            if (response && typeof response.json === "function") {
+              const payload = await response.json();
+              detail = payload.error || payload.provider_error_message || payload.result_description || detail;
+            }
+          } catch (_) {}
+          throw new Error(detail);
+        }
+        if (!diagnostic) throw new Error("Safaricom returned an empty diagnostic response.");
+        const summary = [
+          "Safaricom Sandbox diagnostic: " + (diagnostic.diagnostic || "unknown"),
+          "Query HTTP: " + (diagnostic.query_http_status ?? diagnostic.oauth_http_status ?? "—"),
+          "Response: " + (diagnostic.response_description || diagnostic.provider_error_message || "—"),
+          "Result code: " + (diagnostic.result_code ?? "not returned"),
+          "Result: " + (diagnostic.result_description || "No final result description returned"),
+          "No payment was initiated and no SocialApp payment/subscription record was changed."
+        ].join("\\n");
+        if (diagnosticStatus) {
+          diagnosticStatus.style.display = "block";
+          diagnosticStatus.style.background = "#182033";
+          diagnosticStatus.style.color = "#dbeafe";
+          diagnosticStatus.style.whiteSpace = "pre-line";
+          diagnosticStatus.textContent = summary;
+        }
+      } catch (diagnosticError) {
+        if (diagnosticStatus) {
+          diagnosticStatus.style.display = "block";
+          diagnosticStatus.style.background = "#302610";
+          diagnosticStatus.style.color = "#ffe0a3";
+          diagnosticStatus.textContent = "STK diagnostic failed: " + (diagnosticError?.message || "Unknown error") + ". No new payment was initiated.";
+        }
+      } finally {
+        stkDiagnosticButton.disabled = false;
+        stkDiagnosticButton.textContent = previousText;
+      }
+    });
+  }
 
   // Validate a locally saved attempt against its server-side status before
   // treating it as pending. A failed/cancelled STK request must never lock
@@ -39586,6 +39653,7 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
   }
 
   if (premiumPendingPayment?.paymentAttemptId && premiumPendingPayment.userId === session.user.id) {
+    if (stkDiagnosticButton) stkDiagnosticButton.style.display = "block";
     const pendingStatus = screen.querySelector("#socialPremiumStatus");
     if (pendingStatus) {
       pendingStatus.style.display = "block";
@@ -39933,6 +40001,15 @@ if (payment_method === "mpesa" && !phone_number) {
     if (!checkoutAttemptId) {
       throw new Error("The payment service did not return a payment attempt ID. Check the payment attempt in your account before retrying.");
     }
+    // Save the attempt locally so the read-only diagnostic can query this exact
+    // checkout if Safaricom never sends the normal callback.
+    premiumPendingPayment = {
+      userId: checkoutSessionUserId,
+      paymentAttemptId: checkoutAttemptId,
+      startedAt: Date.now()
+    };
+    try { localStorage.setItem(premiumPendingKey, JSON.stringify(premiumPendingPayment)); } catch (_) {}
+    if (stkDiagnosticButton) stkDiagnosticButton.style.display = "block";
     status.textContent = "Payment prompt sent. Waiting for SocialApp to verify payment… You may close this screen; do not pay again while pending.";
     const premiumConfirmed = await window.__watchSocialPremiumPayment(
       checkoutSessionUserId, checkoutAttemptId, status, screen
