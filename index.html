@@ -39345,7 +39345,17 @@ window.__watchSocialPremiumPayment = async function (userId, paymentAttemptId, s
     return window.__socialPremiumPaymentWatchers[watcherKey];
   }
   const pendingKey = `socialapp_premium_pending_${watcherKey}`;
-  const pending = { userId: watcherKey, paymentAttemptId: String(paymentAttemptId), startedAt: Date.now() };
+  let savedPendingHint = null;
+  try { savedPendingHint = JSON.parse(localStorage.getItem(pendingKey) || "null"); } catch (_) {}
+  const savedStartedAt = savedPendingHint?.paymentAttemptId === String(paymentAttemptId)
+    ? Number(savedPendingHint.startedAt)
+    : NaN;
+  const pending = {
+    userId: watcherKey,
+    paymentAttemptId: String(paymentAttemptId),
+    // Resuming the watcher must not reset the original 10-minute retry clock.
+    startedAt: Number.isFinite(savedStartedAt) && savedStartedAt > 0 ? savedStartedAt : Date.now()
+  };
   try { localStorage.setItem(pendingKey, JSON.stringify(pending)); } catch (_) {}
   const watcher = (async () => {
     const startedAt = Date.now();
@@ -39695,6 +39705,10 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
         .select("id,status,created_at")
         .eq("user_id", session.user.id)
         .in("status", ["pending", "initiated"])
+        // Only recent STK requests should hold checkout. Older unresolved
+        // attempts remain in the audit table and can still receive callbacks,
+        // but must not block a fresh checkout forever.
+        .gt("created_at", new Date(Date.now() - 10 * 60 * 1000).toISOString())
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -39721,7 +39735,16 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
       pendingStatus.textContent = "A previous M-Pesa request is still pending. Do not pay again. Use Check payment status to verify the existing request.";
     }
     const pendingContinueButton = screen.querySelector("#socialPremiumContinue");
-    if (pendingContinueButton) pendingContinueButton.textContent = "Check payment status";
+    const pendingAgeMs = Math.max(0, Date.now() - Number(premiumPendingPayment.startedAt || Date.now()));
+    if (pendingContinueButton) {
+      pendingContinueButton.disabled = false;
+      pendingContinueButton.textContent = pendingAgeMs >= 10 * 60 * 1000
+        ? "Try a new payment"
+        : "Check payment status";
+    }
+    if (pendingAgeMs >= 10 * 60 * 1000 && pendingStatus) {
+      pendingStatus.textContent = "Safaricom has not confirmed this request after 10 minutes. You can check its status or choose Try a new payment. The old request remains recorded; if its prompt arrives later, do not pay twice.";
+    }
     window.__watchSocialPremiumPayment(session.user.id, premiumPendingPayment.paymentAttemptId, pendingStatus, screen).then(async confirmed => {
       if (!screen.isConnected) return;
       const continueButton = screen.querySelector("#socialPremiumContinue");
@@ -39906,8 +39929,31 @@ screen.querySelector("#socialPremiumContinue")?.addEventListener("click", async 
     console.warn("Could not re-check Premium entitlement before checkout", entitlementCheckError);
   }
 
-  // A pending attempt must never create another STK prompt. Reopening checkout
-  // offers recovery/status verification for the saved attempt only.
+  // Protect a newly-created STK request from accidental duplicate prompts.
+  // If Safaricom has not confirmed it after 10 minutes, allow an explicit,
+  // user-confirmed retry. The old attempt is NOT deleted or marked failed:
+  // a late callback can still verify it and activate Premium normally.
+  const pendingAgeMs = premiumPendingPayment?.paymentAttemptId &&
+    premiumPendingPayment.userId === session.user.id
+      ? Math.max(0, Date.now() - Number(premiumPendingPayment.startedAt || Date.now()))
+      : 0;
+  if (premiumPendingPayment?.paymentAttemptId &&
+      premiumPendingPayment.userId === session.user.id &&
+      pendingAgeMs >= 10 * 60 * 1000) {
+    const retryConfirmed = window.confirm(
+      "Safaricom has not confirmed the previous request after 10 minutes. You may try a new payment, but the old M-Pesa prompt could still arrive later. Only complete one M-Pesa prompt to avoid being charged twice. Continue?"
+    );
+    if (!retryConfirmed) {
+      button.disabled = false;
+      button.textContent = "Try a new payment";
+      return;
+    }
+    try { localStorage.removeItem(premiumPendingKey); } catch (_) {}
+    premiumPendingPayment = null;
+  }
+
+  // Recent pending attempts still use status recovery and cannot create a
+  // second prompt until the 10-minute safety window has elapsed.
   if (premiumPendingPayment?.paymentAttemptId && premiumPendingPayment.userId === session.user.id) {
     button.disabled = true;
     button.textContent = "Checking payment…";
