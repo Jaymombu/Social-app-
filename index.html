@@ -39262,6 +39262,10 @@ window.__watchCreatorSubscriptionAttempt = async function (creatorId, attemptId,
   if (!creatorId || !attemptId || !session?.user?.id) return;
   const userId = String(session.user.id);
   const statusId = "creatorPaymentAttemptStatus";
+  const getLiveButton = () => {
+    const current = document.getElementById("profileCreatorSubscribeButton");
+    return current || (button?.isConnected ? button : null);
+  };
   let statusBox = document.getElementById(statusId);
   if (!statusBox) {
     statusBox = document.createElement("div");
@@ -39269,26 +39273,35 @@ window.__watchCreatorSubscriptionAttempt = async function (creatorId, attemptId,
     statusBox.setAttribute("role", "status");
     statusBox.setAttribute("aria-live", "polite");
     statusBox.style.cssText = "margin:10px 0;padding:10px 12px;border-radius:10px;background:rgba(138,43,226,.12);color:var(--text,#fff);font-size:13px;line-height:1.45;";
-    (button?.parentElement || document.body).appendChild(statusBox);
+    (getLiveButton()?.parentElement || document.body).appendChild(statusBox);
   }
   const setStatus = (message, failed = false) => {
-    if (!statusBox?.isConnected) return;
-    statusBox.style.display = "block";
-    statusBox.style.background = failed ? "rgba(220,38,38,.14)" : "rgba(138,43,226,.12)";
-    statusBox.style.color = failed ? "#ff9b9b" : "var(--text,#fff)";
-    statusBox.textContent = message;
+    const liveBox = document.getElementById(statusId) || statusBox;
+    if (!liveBox?.isConnected) return;
+    liveBox.style.display = "block";
+    liveBox.style.background = failed ? "rgba(220,38,38,.14)" : "rgba(138,43,226,.12)";
+    liveBox.style.color = failed ? "#ff9b9b" : "var(--text,#fff)";
+    liveBox.textContent = message;
   };
-  const originalText = button?.textContent || "Subscribe";
-  if (button) { button.disabled = true; button.textContent = "Waiting for M-Pesa result…"; }
+  const buttonTextNow = getLiveButton()?.textContent?.trim() || "";
+  const originalText = getLiveButton()?.getAttribute("data-original-subscribe-text") || (/waiting for m-pesa/i.test(buttonTextNow) ? "Subscribe" : (buttonTextNow || "Subscribe"));
+  const restoreButton = (label = originalText, disabled = false) => {
+    const liveButton = getLiveButton();
+    if (!liveButton) return;
+    liveButton.disabled = disabled;
+    liveButton.textContent = label;
+    liveButton.setAttribute("aria-busy", disabled ? "true" : "false");
+  };
+  restoreButton("Waiting for M-Pesa result…", true);
   setStatus("M-Pesa request sent. Waiting for Safaricom to confirm the result…");
 
   const startedAt = Date.now();
-  let finalMessage = "";
   while (Date.now() - startedAt < 300000) {
     try {
       const { data: authData, error: authError } = await supabase.auth.getSession();
       if (authError || authData?.session?.user?.id !== userId) {
         setStatus("Sign in again to continue checking this payment. The server will still process its callback.", true);
+        restoreButton("Check payment status", false);
         return;
       }
       const { data: attempt, error } = await supabase
@@ -39305,29 +39318,16 @@ window.__watchCreatorSubscriptionAttempt = async function (creatorId, attemptId,
       const payload = attempt.provider_payload && typeof attempt.provider_payload === "object" ? attempt.provider_payload : {};
       if (["failed", "cancelled", "canceled", "rejected", "expired"].includes(state)) {
         const reason = payload.callback_result_description || payload.failure_reason || payload.provider_error || "Safaricom did not complete the payment.";
-        finalMessage = `Payment ${state}. ${reason} No creator subscription was activated. You can try again.`;
+        const finalMessage = `Payment ${state}. ${reason} No creator subscription was activated. You can try again.`;
         setStatus(finalMessage, true);
-        // A terminal failure/cancellation means the same profile button can
-        // immediately start a fresh checkout; no page reload is required.
-        if (button?.isConnected) {
-          button.disabled = false;
-          button.textContent = originalText;
-          button.removeAttribute("aria-busy");
-        }
+        restoreButton(originalText, false);
         alert(finalMessage);
         return;
       }
       if (["succeeded", "success", "completed", "paid", "verified", "active"].includes(state) || attempt.verified_at) {
-        finalMessage = "Payment verified. Your creator subscription has been activated.";
+        const finalMessage = "Payment verified. Your creator subscription has been activated.";
         setStatus(finalMessage);
-        // Reflect the newly activated subscription in the profile immediately.
-        // The server callback has already verified and activated access; this
-        // client refresh only re-reads posts under the updated RLS permissions.
-        if (button?.isConnected) {
-          button.disabled = true;
-          button.textContent = "Subscribed ✓";
-          button.setAttribute("aria-busy", "false");
-        }
+        restoreButton("Subscribed ✓", true);
         try {
           if (typeof window.loadProfilePosts === "function" && document.getElementById("profilePosts")) {
             await window.loadProfilePosts(String(creatorId));
@@ -39341,12 +39341,12 @@ window.__watchCreatorSubscriptionAttempt = async function (creatorId, attemptId,
       setStatus("M-Pesa request is still being processed. Keep SocialApp open; you can safely wait for the final result.");
     } catch (e) {
       console.warn("Creator payment status watcher could not read attempt", e);
-      setStatus("Still waiting for the M-Pesa result. Status check will retry automatically.");
+      setStatus("Could not read the latest payment status yet. Retrying automatically…", true);
     }
     await new Promise(resolve => setTimeout(resolve, 1500));
   }
-  setStatus("Safaricom has not returned a final result yet. Do not pay again. Use Check last M-Pesa request to check the same transaction.");
-  if (button?.isConnected) { button.disabled = false; button.textContent = "Check payment status"; }
+  setStatus("No final M-Pesa result was received yet. Check the same transaction before starting another payment.", true);
+  restoreButton("Check payment status", false);
 };
 
 window.subscribeToCreator = async function (creatorId) {
@@ -39414,6 +39414,7 @@ Enter the M-Pesa number that should receive the payment prompt:`);
     if (data?.status === "initiated" || data?.status === "pending") {
       const subscribeButton = document.getElementById("profileCreatorSubscribeButton");
       if (subscribeButton) {
+        if (!subscribeButton.hasAttribute("data-original-subscribe-text")) subscribeButton.setAttribute("data-original-subscribe-text", subscribeButton.textContent.trim() || "Subscribe");
         subscribeButton.disabled = true;
         subscribeButton.textContent = "Waiting for M-Pesa result…";
         subscribeButton.setAttribute("aria-busy", "true");
