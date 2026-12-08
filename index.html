@@ -39307,15 +39307,35 @@ window.__watchCreatorSubscriptionAttempt = async function (creatorId, attemptId,
         const reason = payload.callback_result_description || payload.failure_reason || payload.provider_error || "Safaricom did not complete the payment.";
         finalMessage = `Payment ${state}. ${reason} No creator subscription was activated. You can try again.`;
         setStatus(finalMessage, true);
+        // A terminal failure/cancellation means the same profile button can
+        // immediately start a fresh checkout; no page reload is required.
+        if (button?.isConnected) {
+          button.disabled = false;
+          button.textContent = originalText;
+          button.removeAttribute("aria-busy");
+        }
         alert(finalMessage);
-        if (button?.isConnected) { button.disabled = false; button.textContent = originalText; }
         return;
       }
       if (["succeeded", "success", "completed", "paid", "verified", "active"].includes(state) || attempt.verified_at) {
         finalMessage = "Payment verified. Your creator subscription has been activated.";
         setStatus(finalMessage);
+        // Reflect the newly activated subscription in the profile immediately.
+        // The server callback has already verified and activated access; this
+        // client refresh only re-reads posts under the updated RLS permissions.
+        if (button?.isConnected) {
+          button.disabled = true;
+          button.textContent = "Subscribed ✓";
+          button.setAttribute("aria-busy", "false");
+        }
+        try {
+          if (typeof window.loadProfilePosts === "function" && document.getElementById("profilePosts")) {
+            await window.loadProfilePosts(String(creatorId));
+          }
+        } catch (refreshError) {
+          console.warn("Creator posts could not refresh immediately after subscription:", refreshError);
+        }
         alert(finalMessage);
-        if (button?.isConnected) { button.disabled = false; button.textContent = originalText; }
         return;
       }
       setStatus("M-Pesa request is still being processed. Keep SocialApp open; you can safely wait for the final result.");
@@ -39393,7 +39413,11 @@ Enter the M-Pesa number that should receive the payment prompt:`);
     if (!response.ok) throw new Error(data?.message || data?.error || `Payment request failed (${response.status}).`);
     if (data?.status === "initiated" || data?.status === "pending") {
       const subscribeButton = document.getElementById("profileCreatorSubscribeButton");
-      if (subscribeButton) { subscribeButton.disabled = true; subscribeButton.textContent = "Waiting for M-Pesa result…"; }
+      if (subscribeButton) {
+        subscribeButton.disabled = true;
+        subscribeButton.textContent = "Waiting for M-Pesa result…";
+        subscribeButton.setAttribute("aria-busy", "true");
+      }
       if (data?.payment_attempt_id) {
         await window.__watchCreatorSubscriptionAttempt(creatorId, data.payment_attempt_id, subscribeButton);
       } else {
