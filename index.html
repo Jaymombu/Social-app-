@@ -39266,23 +39266,10 @@ window.__watchCreatorSubscriptionAttempt = async function (creatorId, attemptId,
     const current = document.getElementById("profileCreatorSubscribeButton");
     return current || (button?.isConnected ? button : null);
   };
-  let statusBox = document.getElementById(statusId);
-  if (!statusBox) {
-    statusBox = document.createElement("div");
-    statusBox.id = statusId;
-    statusBox.setAttribute("role", "status");
-    statusBox.setAttribute("aria-live", "polite");
-    statusBox.style.cssText = "margin:10px 0;padding:10px 12px;border-radius:10px;background:rgba(138,43,226,.12);color:var(--text,#fff);font-size:13px;line-height:1.45;";
-    (getLiveButton()?.parentElement || document.body).appendChild(statusBox);
-  }
-  const setStatus = (message, failed = false) => {
-    const liveBox = document.getElementById(statusId) || statusBox;
-    if (!liveBox?.isConnected) return;
-    liveBox.style.display = "block";
-    liveBox.style.background = failed ? "rgba(220,38,38,.14)" : "rgba(138,43,226,.12)";
-    liveBox.style.color = failed ? "#ff9b9b" : "var(--text,#fff)";
-    liveBox.textContent = message;
-  };
+  // Payment progress and final results are shown only through the popup
+  // notifications below. Remove any inline status message left by an older build.
+  document.getElementById(statusId)?.remove();
+  const setStatus = () => {};
   const buttonTextNow = getLiveButton()?.textContent?.trim() || "";
   const originalText = getLiveButton()?.getAttribute("data-original-subscribe-text") || (/waiting for m-pesa/i.test(buttonTextNow) ? "Subscribe" : (buttonTextNow || "Subscribe"));
   const restoreButton = (label = originalText, disabled = false) => {
