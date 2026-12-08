@@ -39256,6 +39256,79 @@ window.checkCreatorStkStatus = async function (creatorId) {
   }
 };
 
+// Watch the authoritative creator-payment attempt row after Safaricom accepts
+// the STK request. This is what surfaces wrong-PIN/cancelled results in the app.
+window.__watchCreatorSubscriptionAttempt = async function (creatorId, attemptId, button) {
+  if (!creatorId || !attemptId || !session?.user?.id) return;
+  const userId = String(session.user.id);
+  const statusId = "creatorPaymentAttemptStatus";
+  let statusBox = document.getElementById(statusId);
+  if (!statusBox) {
+    statusBox = document.createElement("div");
+    statusBox.id = statusId;
+    statusBox.setAttribute("role", "status");
+    statusBox.setAttribute("aria-live", "polite");
+    statusBox.style.cssText = "margin:10px 0;padding:10px 12px;border-radius:10px;background:rgba(138,43,226,.12);color:var(--text,#fff);font-size:13px;line-height:1.45;";
+    (button?.parentElement || document.body).appendChild(statusBox);
+  }
+  const setStatus = (message, failed = false) => {
+    if (!statusBox?.isConnected) return;
+    statusBox.style.display = "block";
+    statusBox.style.background = failed ? "rgba(220,38,38,.14)" : "rgba(138,43,226,.12)";
+    statusBox.style.color = failed ? "#ff9b9b" : "var(--text,#fff)";
+    statusBox.textContent = message;
+  };
+  const originalText = button?.textContent || "Subscribe";
+  if (button) { button.disabled = true; button.textContent = "Waiting for M-Pesa result…"; }
+  setStatus("M-Pesa request sent. Waiting for Safaricom to confirm the result…");
+
+  const startedAt = Date.now();
+  let finalMessage = "";
+  while (Date.now() - startedAt < 300000) {
+    try {
+      const { data: authData, error: authError } = await supabase.auth.getSession();
+      if (authError || authData?.session?.user?.id !== userId) {
+        setStatus("Sign in again to continue checking this payment. The server will still process its callback.", true);
+        return;
+      }
+      const { data: attempt, error } = await supabase
+        .from("creator_subscription_payment_attempts")
+        .select("status,provider_payload,verified_at")
+        .eq("id", String(attemptId))
+        .eq("subscriber_id", userId)
+        .eq("creator_id", String(creatorId))
+        .maybeSingle();
+      if (error) throw error;
+      if (!attempt) throw new Error("The payment attempt could not be read. Use Check last M-Pesa request to verify it.");
+
+      const state = String(attempt.status || "").toLowerCase();
+      const payload = attempt.provider_payload && typeof attempt.provider_payload === "object" ? attempt.provider_payload : {};
+      if (["failed", "cancelled", "canceled", "rejected", "expired"].includes(state)) {
+        const reason = payload.callback_result_description || payload.failure_reason || payload.provider_error || "Safaricom did not complete the payment.";
+        finalMessage = `Payment ${state}. ${reason} No creator subscription was activated. You can try again.`;
+        setStatus(finalMessage, true);
+        alert(finalMessage);
+        if (button?.isConnected) { button.disabled = false; button.textContent = originalText; }
+        return;
+      }
+      if (["succeeded", "success", "completed", "paid", "verified", "active"].includes(state) || attempt.verified_at) {
+        finalMessage = "Payment verified. Your creator subscription has been activated.";
+        setStatus(finalMessage);
+        alert(finalMessage);
+        if (button?.isConnected) { button.disabled = false; button.textContent = originalText; }
+        return;
+      }
+      setStatus("M-Pesa request is still being processed. Keep SocialApp open; you can safely wait for the final result.");
+    } catch (e) {
+      console.warn("Creator payment status watcher could not read attempt", e);
+      setStatus("Still waiting for the M-Pesa result. Status check will retry automatically.");
+    }
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  }
+  setStatus("Safaricom has not returned a final result yet. Do not pay again. Use Check last M-Pesa request to check the same transaction.");
+  if (button?.isConnected) { button.disabled = false; button.textContent = "Check payment status"; }
+};
+
 window.subscribeToCreator = async function (creatorId) {
   if (!session?.user?.id) {
     alert("Please log in before subscribing to a creator.");
@@ -39319,34 +39392,12 @@ Enter the M-Pesa number that should receive the payment prompt:`);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data?.message || data?.error || `Payment request failed (${response.status}).`);
     if (data?.status === "initiated" || data?.status === "pending") {
-      const attemptId = data.payment_attempt_id || data.paymentAttemptId;
-      alert(`${data.message || "M-Pesa request submitted."}
-
-Your creator subscription will activate only after the server verifies the payment. You may close SocialApp after the request is accepted. Do not pay again while this request is pending.`);
-      if (attemptId) {
-        // Safaricom's callback records a failed/cancelled STK result in this row.
-        // Poll only this user's attempt and release retry immediately on terminal failure.
-        const watcherUserId = String(session.user.id);
-        const startedAt = Date.now();
-        while (Date.now() - startedAt < 300000) {
-          await new Promise(resolve => setTimeout(resolve, 1500));
-          const { data: latestAttempt, error: statusError } = await client
-            .from("creator_subscription_payment_attempts")
-            .select("status")
-            .eq("id", String(attemptId))
-            .eq("subscriber_id", watcherUserId)
-            .maybeSingle();
-          if (statusError || !latestAttempt) continue;
-          const latestStatus = String(latestAttempt.status || "").toLowerCase();
-          if (["failed", "cancelled", "canceled", "rejected", "expired"].includes(latestStatus)) {
-            alert("M-Pesa payment failed or was cancelled. No creator subscription was activated. You can select Subscribe again now to make another payment.");
-            return;
-          }
-          if (["succeeded", "successful", "completed", "active"].includes(latestStatus)) {
-            alert("Payment verified. Your creator subscription is active.");
-            return;
-          }
-        }
+      const subscribeButton = document.getElementById("profileCreatorSubscribeButton");
+      if (subscribeButton) { subscribeButton.disabled = true; subscribeButton.textContent = "Waiting for M-Pesa result…"; }
+      if (data?.payment_attempt_id) {
+        await window.__watchCreatorSubscriptionAttempt(creatorId, data.payment_attempt_id, subscribeButton);
+      } else {
+        alert(`${data.message || "M-Pesa request submitted."}\n\nYour creator subscription will activate only after the server verifies the payment. Do not pay again while this request is pending.`);
       }
       return;
     }
@@ -39430,7 +39481,7 @@ window.__watchSocialPremiumPayment = async function (userId, paymentAttemptId, s
       } catch (watchError) {
         console.warn("Premium payment confirmation check failed; retrying.", watchError);
       }
-      await new Promise(resolve => setTimeout(resolve, 1500));
+      await new Promise(resolve => setTimeout(resolve, 5000));
     }
     if (statusElement?.isConnected) {
       statusElement.style.display = "block";
@@ -39791,14 +39842,7 @@ window.openPremiumScreen = async function (navigationOptions = {}) {
         if (!latestAttemptError && (!latestAttempt || ["failed", "cancelled", "canceled", "rejected", "expired"].includes(latestStatus))) {
           try { localStorage.removeItem(premiumPendingKey); } catch (_) {}
           premiumPendingPayment = null;
-          if (continueButton) { continueButton.disabled = false; continueButton.textContent = "Try again"; }
-          const failureStatus = screen.querySelector("#socialPremiumStatus");
-          if (failureStatus) {
-            failureStatus.style.display = "block";
-            failureStatus.style.background = "#302610";
-            failureStatus.style.color = "#ffe0a3";
-            failureStatus.textContent = "M-Pesa payment failed or was cancelled. No Premium subscription was activated. You can try again now.";
-          }
+          if (continueButton) { continueButton.disabled = false; continueButton.textContent = "Continue to payment"; }
         }
       } catch (statusCheckError) {
         console.warn("Could not refresh Premium status after watcher stopped", statusCheckError);
