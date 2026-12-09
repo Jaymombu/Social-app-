@@ -5800,6 +5800,13 @@ body[data-sa-card-style="rounded"] #commentsScreen #panelComments .replyCard {
 </style>
 
 <style id="subscription-history-settings-theme-fix">
+/* Keep the Subscription History row consistent with the other Settings cards. */
+body.light #settingsSubscriptionHistoryCard { background:#fff !important; border-color:#e2e2e2 !important; }
+body.light #settingsSubscriptionHistoryBtn { background:#fff !important; color:#171717 !important; }
+body.light #settingsSubscriptionHistoryBtn > span:last-child { color:#777 !important; }
+body.dark #settingsSubscriptionHistoryCard { background:#111 !important; border-color:#292929 !important; }
+body.dark #settingsSubscriptionHistoryBtn { background:#111 !important; color:#fff !important; }
+body.dark #settingsSubscriptionHistoryBtn > span:last-child { color:#888 !important; }
 body.light #subscriptionHistorySettingsScreen,
 body.light #subscriptionHistorySettingsScreen > div,
 body.light #subscriptionHistorySettingsScreen header { background:#fff !important; color:#171717 !important; }
@@ -36466,7 +36473,7 @@ window.openProfileSettings = async function (addHistory = true) {
 
                 <!-- SUBSCRIPTION HISTORY: opens as a dedicated Settings child page -->
                 <div style="font-size:13px;color:#888;font-weight:700;margin:24px 4px 10px;text-transform:uppercase;">Subscriptions</div>
-                <div style="background:var(--settings-card, #111);border-radius:14px;overflow:hidden;border:1px solid var(--settings-border, #333);">
+                <div id="settingsSubscriptionHistoryCard" style="background:var(--settings-card, #111);border-radius:14px;overflow:hidden;border:1px solid var(--settings-border, #333);">
                   <button type="button" id="settingsSubscriptionHistoryBtn" style="width:100%;min-height:58px;padding:0 16px;border:0;background:transparent;color:inherit;display:flex;align-items:center;text-align:left;font-size:16px;cursor:pointer;">
                     <span style="font-size:21px;width:36px;">🧾</span><span style="flex:1;">Subscription history &amp; dates</span><span style="color:#888;font-size:22px;">›</span>
                   </button>
