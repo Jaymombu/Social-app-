@@ -28994,8 +28994,67 @@ window.renderSubscriptionHistory = async function(target, adminMode=false){
   const isAdmin = adminMode && typeof window.isAdmin === 'function' && await window.isAdmin(true) === true;
   const esc = v => typeof window.escapeHtml === 'function' ? window.escapeHtml(String(v ?? '')) : String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt = v => { if(!v)return '—'; const d=new Date(v); return Number.isNaN(d.getTime())?'—':d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); };
-  const active = r => String(r.status||'').toLowerCase()==='active' && r.expires_at && new Date(r.expires_at).getTime()>Date.now();
+  const active = r => String(r.status||'').toLowerCase()==='active' && r.verified_at && r.started_at && new Date(r.started_at).getTime()<=Date.now() && r.expires_at && new Date(r.expires_at).getTime()>Date.now();
   root.innerHTML='<div style="padding:20px;text-align:center;">Loading subscription history…</div>';
+
+  // Admin history is SocialApp Premium subscriptions, not creator-to-subscriber purchases.
+  if(isAdmin){
+    try{
+      const {data:rows,error}=await sb.from('premium_subscriptions')
+        .select('id,user_id,plan_code,status,started_at,expires_at,verified_at,created_at,payment_attempt_id')
+        .order('created_at',{ascending:false}).limit(2000);
+      if(error) throw error;
+      const userIds=[...new Set((rows||[]).map(r=>String(r.user_id)).filter(Boolean))];
+      const attemptIds=[...new Set((rows||[]).map(r=>String(r.payment_attempt_id)).filter(Boolean))];
+      const planCodes=[...new Set((rows||[]).map(r=>String(r.plan_code)).filter(Boolean))];
+      const peopleById={}, plansByCode={}, attemptsById={};
+      if(userIds.length){
+        const {data:people,error:pe}=await sb.from('profiles').select('id,username,name,avatar_url').in('id',userIds);
+        if(pe) console.warn('Premium subscriber profiles:',pe);
+        for(const p of people||[]) peopleById[String(p.id)]=p;
+      }
+      if(planCodes.length){
+        const {data:plans,error:ple}=await sb.from('premium_plans').select('code,name,amount_kes,duration_days').in('code',planCodes);
+        if(ple) console.warn('Premium plan details:',ple);
+        for(const plan of plans||[]) plansByCode[String(plan.code)]=plan;
+      }
+      if(attemptIds.length){
+        const {data:attempts,error:ae}=await sb.from('premium_payment_attempts').select('id,amount_kes,plan_duration_days').in('id',attemptIds);
+        if(ae) console.warn('Premium payment details:',ae);
+        for(const a of attempts||[]) attemptsById[String(a.id)]=a;
+      }
+      const total=(rows||[]).length, activeCount=(rows||[]).filter(active).length;
+      const cards=(rows||[]).map(r=>{
+        const profile=peopleById[String(r.user_id)]||{};
+        const displayName=profile.username||profile.name||'User';
+        const plan=plansByCode[String(r.plan_code)]||{};
+        const attempt=attemptsById[String(r.payment_attempt_id)]||{};
+        const isActive=active(r);
+        const state=isActive?'Active':(String(r.status||'').toLowerCase()==='active'?'Expired':String(r.status||'Unknown').replace(/_/g,' '));
+        const amount=attempt.amount_kes ?? plan.amount_kes;
+        const duration=attempt.plan_duration_days ?? plan.duration_days;
+        const avatar=profile.avatar_url
+          ? `<img src="${esc(profile.avatar_url)}" alt="${esc(displayName)}" style="width:40px;height:40px;border-radius:50%;object-fit:cover;display:block;">`
+          : `<span aria-hidden="true" style="width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(138,43,226,.16);font-weight:700;">${esc(String(displayName).slice(0,1).toUpperCase())}</span>`;
+        return `<article style="padding:13px;margin:9px 0;border:1px solid var(--sa-sub-border,rgba(128,128,128,.35));border-radius:13px;background:var(--sa-sub-card,rgba(128,128,128,.08));color:inherit;"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;"><div style="min-width:0;overflow-wrap:anywhere;"><b>@${esc(displayName)}</b><div style="font-size:12px;opacity:.72;margin-top:3px;">SocialApp Premium · ${esc(plan.name||r.plan_code||'Premium plan')}</div></div><div style="display:flex;align-items:center;gap:10px;flex:0 0 auto;"><b style="color:${isActive?'#159957':'#b7791f'}">${esc(state)}</b><button type="button" data-subscription-profile="${esc(r.user_id)}" data-subscription-profile-name="${esc(displayName)}" aria-label="Open ${esc(displayName)} profile" style="padding:0;border:0;background:transparent;border-radius:50%;cursor:pointer;">${avatar}</button></div></div><div style="font-size:12px;line-height:1.7;opacity:.85;margin-top:7px;">Started: <b>${fmt(r.started_at)}</b><br>Expires: <b>${fmt(r.expires_at)}</b><br>Duration: ${duration==null?'—':`${Number(duration)||0} days`} · Amount: ${amount==null?'—':`KSh ${Number(amount)||0}`}</div></article>`;
+      }).join('');
+      root.innerHTML=`<div style="display:flex;gap:18px;flex-wrap:wrap;margin:4px 0 12px;"><div><b style="font-size:23px;">${total}</b><div style="font-size:12px;opacity:.7;">SocialApp Premium subscriptions</div></div><div><b style="font-size:23px;">${activeCount}</b><div style="font-size:12px;opacity:.7;">Active Premium subscribers</div></div></div>${cards||'<div style="padding:28px;text-align:center;opacity:.7;">No SocialApp Premium subscriptions found.</div>'}`;
+      root.querySelectorAll('[data-subscription-profile]').forEach(button=>button.addEventListener('click',async()=>{
+        const profileId=button.getAttribute('data-subscription-profile');
+        const profileName=button.getAttribute('data-subscription-profile-name')||'User';
+        if(profileId && typeof window.openProfile==='function'){
+          button.disabled=true;
+          try{ await window.openProfile(profileId,profileName,{source:'adminPanelScreen',returnSource:'adminPanelScreen'}); }
+          finally{ button.disabled=false; }
+        }
+      }));
+      return;
+    }catch(e){
+      console.error('SocialApp Premium subscription history:',e);
+      root.innerHTML='<div style="padding:14px;color:#c66;">Could not load SocialApp Premium subscription history. Please try again.</div>';
+      return;
+    }
+  }
   try{
     let q=sb.from('creator_subscriptions').select('id,subscriber_id,creator_id,status,started_at,expires_at,duration_days,amount_kes').order('started_at',{ascending:false}).limit(2000);
     if(!isAdmin) q=q.or(`subscriber_id.eq.${viewerId},creator_id.eq.${viewerId}`);
@@ -29016,10 +29075,20 @@ window.renderSubscriptionHistory = async function(target, adminMode=false){
       return `<article style="padding:13px;margin:9px 0;border:1px solid var(--sa-sub-border,rgba(128,128,128,.35));border-radius:13px;background:var(--sa-sub-card,rgba(128,128,128,.08));color:inherit;"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;"><b style="min-width:0;overflow-wrap:anywhere;">${other}${creator}</b><div style="display:flex;align-items:center;gap:10px;flex:0 0 auto;"><b style="color:${active(r)?'#159957':'#b7791f'}">${state}</b><button type="button" data-subscription-profile="${esc(profileUserId)}" data-subscription-profile-name="${esc(profile.username||profile.name||'User')}" aria-label="Open ${esc(profile.username||profile.name||'user')} profile" style="padding:0;border:0;background:transparent;border-radius:50%;cursor:pointer;">${avatar}</button></div></div><div style="font-size:12px;line-height:1.7;opacity:.85;margin-top:7px;">Started: <b>${fmt(r.started_at)}</b><br>Expires: <b>${fmt(r.expires_at)}</b><br>Duration: ${Number(r.duration_days)||0} days · Amount: KSh ${Number(r.amount_kes)||0}</div></article>`;
     }).join('');
     root.innerHTML=`<div style="display:flex;gap:18px;flex-wrap:wrap;margin:4px 0 12px;"><div><b style="font-size:23px;">${total}</b><div style="font-size:12px;opacity:.7;">${isAdmin?'Platform subscription records':'Your subscription records'}</div></div><div><b style="font-size:23px;">${activeCount}</b><div style="font-size:12px;opacity:.7;">Active records</div></div></div>${cards||'<div style="padding:28px;text-align:center;opacity:.7;">No subscription records found.</div>'}`;
-    root.querySelectorAll('[data-subscription-profile]').forEach(button=>button.addEventListener('click',()=>{
+    root.querySelectorAll('[data-subscription-profile]').forEach(button=>button.addEventListener('click',async()=>{
       const profileId=button.getAttribute('data-subscription-profile');
       const profileName=button.getAttribute('data-subscription-profile-name')||'User';
-      if(profileId && typeof window.openProfile==='function') window.openProfile(profileId,profileName,{source:'subscriptionHistory'});
+      if(profileId && typeof window.openProfile==='function') {
+        // Open the profile as the foreground destination, not underneath the
+        // fixed Subscription History child screen. Preserve that screen in
+        // browser history so Back returns to the same history list.
+        button.disabled = true;
+        try {
+          await window.openProfile(profileId,profileName,{source:'subscriptionHistorySettingsScreen',returnSource:'subscriptionHistorySettingsScreen'});
+        } finally {
+          button.disabled = false;
+        }
+      }
     }));
   }catch(e){console.error('Subscription history:',e);root.innerHTML='<div style="padding:14px;color:#c66;">Could not load subscription history. Please try again.</div>';}
 };
@@ -29051,7 +29120,7 @@ window.openSubscriptionHistorySettings = async function(addHistory = true){
         <strong style="font-size:18px;">Subscription history &amp; dates</strong>
       </header>
       <main style="padding:16px;max-width:760px;margin:0 auto;">
-        <p style="font-size:13px;opacity:.7;margin:0 0 14px;">Your subscriptions as a subscriber or creator. Dates and times use your device's local time zone.</p>
+        <p style="font-size:13px;opacity:.7;margin:0 0 14px;">Your creator subscriptions as a subscriber or creator. Dates and times use your device's local time zone.</p>
         <div id="subscriptionHistorySettingsContent" aria-live="polite"></div>
       </main>
     </div>`;
@@ -29193,6 +29262,11 @@ window.openProfile = async function (
 
             case "profileScreen":
                 navigationSource = "profile";
+                sourceData = sourceData || currentData;
+                break;
+
+            case "subscriptionHistorySettingsScreen":
+                navigationSource = "subscriptionHistorySettingsScreen";
                 sourceData = sourceData || currentData;
                 break;
 
@@ -30228,6 +30302,7 @@ ${escapeHtml(profile.bio)}
         "inboxScreen",
         "chatScreen",
         "settingsScreen",
+        "subscriptionHistorySettingsScreen",
         "commentsScreen",
         "storyViewer"
     ].forEach(id => {
