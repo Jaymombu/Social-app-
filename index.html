@@ -5798,6 +5798,17 @@ body[data-sa-card-style="rounded"] #commentsScreen #panelComments .replyCard {
   background-color: var(--comments-bg, var(--screen-bg, var(--bg, #000))) !important;
 }
 </style>
+
+<style id="subscription-history-settings-theme-fix">
+body.light #subscriptionHistorySettingsScreen,
+body.light #subscriptionHistorySettingsScreen > div,
+body.light #subscriptionHistorySettingsScreen header { background:#fff !important; color:#171717 !important; }
+body.light #subscriptionHistorySettingsScreen header { border-bottom-color:#e5e5e5 !important; }
+body.dark #subscriptionHistorySettingsScreen,
+body.dark #subscriptionHistorySettingsScreen > div,
+body.dark #subscriptionHistorySettingsScreen header { background:#000 !important; color:#fff !important; }
+body.dark #subscriptionHistorySettingsScreen header { border-bottom-color:#292929 !important; }
+</style>
 </head>
 <body class="dark">
   
@@ -28998,6 +29009,60 @@ window.renderSubscriptionHistory = async function(target, adminMode=false){
   }catch(e){console.error('Subscription history:',e);root.innerHTML='<div style="padding:14px;color:#c66;">Could not load subscription history. Please try again.</div>';}
 };
 
+// Dedicated Settings child page for the signed-in user's subscription history.
+window.openSubscriptionHistorySettings = async function(addHistory = true){
+  const userId = String(session?.user?.id || '');
+  if(!userId){ alert('Please sign in to view subscription history.'); return false; }
+  const existing = document.getElementById('subscriptionHistorySettingsScreen');
+  if(existing && window.__reuseSettingsChildScreen && window.__reuseSettingsChildScreen(
+    'subscriptionHistorySettingsScreen', addHistory, {userId, source:'profileSettings'}
+  )){
+    const content = existing.querySelector('#subscriptionHistorySettingsContent');
+    if(content) await window.renderSubscriptionHistory(content, false);
+    return true;
+  }
+  let screen = existing;
+  if(!screen){
+    screen = document.createElement('div');
+    screen.id = 'subscriptionHistorySettingsScreen';
+    screen.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:2147483646;overflow-y:auto;-webkit-overflow-scrolling:touch;box-sizing:border-box;background:var(--app-bg, #000);color:var(--app-text, #fff);';
+    document.body.appendChild(screen);
+  }
+  screen.dataset.userId = userId;
+  screen.innerHTML = `
+    <div style="min-height:100%;background:var(--app-bg, #000);color:var(--app-text, #fff);">
+      <header style="position:sticky;top:0;z-index:5;height:58px;display:flex;align-items:center;gap:12px;padding:0 16px;background:var(--settings-header, var(--app-bg, #000));border-bottom:1px solid var(--settings-border, rgba(128,128,128,.25));">
+        <button type="button" id="subscriptionHistorySettingsBack" aria-label="Back" style="width:40px;height:40px;border:0;border-radius:50%;background:transparent;color:inherit;font-size:27px;cursor:pointer;">‹</button>
+        <strong style="font-size:18px;">Subscription history &amp; dates</strong>
+      </header>
+      <main style="padding:16px;max-width:760px;margin:0 auto;">
+        <p style="font-size:13px;opacity:.7;margin:0 0 14px;">Your subscriptions as a subscriber or creator. Dates and times use your device's local time zone.</p>
+        <div id="subscriptionHistorySettingsContent" aria-live="polite"></div>
+      </main>
+    </div>`;
+  const back = screen.querySelector('#subscriptionHistorySettingsBack');
+  if(back) back.onclick = () => {
+    // Return through the browser history so Android Back, browser Back and
+    // this header button all restore the same Settings entry.
+    if (history.state?.appScreen === 'subscriptionHistorySettingsScreen') {
+      history.back();
+      return;
+    }
+    // Safe fallback for a direct open without a child history entry.
+    window.openProfileSettings(false);
+  };
+  ["app","commentsScreen","profileScreen","searchScreen","notificationsScreen","inboxScreen","chatScreen","storyViewer","mediaViewer","profileSettingsScreen","editProfileScreen","languageSettingsScreen","privacySettingsScreen","followRequestsScreen","savedPostsScreen"].forEach(id=>{
+    if(id !== screen.id && typeof window.hideScreen === 'function') window.hideScreen(id);
+  });
+  if(typeof window.showScreen === 'function') window.showScreen(screen.id,'block'); else screen.style.display='block';
+  if(typeof window.hideTopBar === 'function') window.hideTopBar();
+  if(typeof window.lockBackground === 'function') window.lockBackground();
+  if(typeof window.navigateToScreen === 'function') window.navigateToScreen(screen.id,{userId,source:'profileSettings'},addHistory);
+  const content = screen.querySelector('#subscriptionHistorySettingsContent');
+  await window.renderSubscriptionHistory(content, false);
+  return true;
+};
+
 window.openProfile = async function (
     userId,
     name,
@@ -34452,7 +34517,8 @@ window.__reuseSettingsChildScreen = function (screenId, addHistory, data = {}) {
         "languageSettingsScreen",
         "privacySettingsScreen",
         "followRequestsScreen",
-        "savedPostsScreen"
+        "savedPostsScreen",
+        "subscriptionHistorySettingsScreen"
     ].forEach(id => {
         if (id !== screenId && typeof window.hideScreen === "function") {
             window.hideScreen(id);
@@ -36128,7 +36194,7 @@ window.openProfileSettings = async function (addHistory = true) {
         "notificationsScreen", "inboxScreen", "chatScreen",
         "storyViewer", "mediaViewer", "editProfileScreen",
         "languageSettingsScreen", "privacySettingsScreen",
-        "followRequestsScreen", "savedPostsScreen"
+        "followRequestsScreen", "savedPostsScreen", "subscriptionHistorySettingsScreen"
     ].forEach(id => {
         if (id !== "profileSettingsScreen" && typeof window.hideScreen === "function") {
             window.hideScreen(id);
@@ -36398,28 +36464,13 @@ window.openProfileSettings = async function (addHistory = true) {
 
                 </div>
 
-                <!-- SUBSCRIPTIONS -->
+                <!-- SUBSCRIPTION HISTORY: opens as a dedicated Settings child page -->
                 <div style="font-size:13px;color:#888;font-weight:700;margin:24px 4px 10px;text-transform:uppercase;">Subscriptions</div>
-                <div style="background:#111;border-radius:14px;overflow:hidden;border:1px solid #1d1d1d;">
-                    <button type="button" id="settingsCreatorSubscriptionsBtn" style="width:100%;min-height:58px;padding:0 16px;border:0;background:#111;color:#fff;display:flex;align-items:center;text-align:left;font-size:16px;cursor:pointer;">
-                        <span style="font-size:21px;width:36px;">📅</span>
-                        <span style="flex:1;">Subscription history &amp; dates</span>
-                        <span id="settingsCreatorSubscriptionsChevron" style="color:#777;font-size:22px;">›</span>
-                    </button>
-                </div>
-                <div id="settingsCreatorSubscriptionsPanel" style="display:none;margin-top:10px;padding:14px;background:#111;border:1px solid #292929;border-radius:14px;color:#fff;">
-                    <div style="font-weight:800;font-size:15px;margin-bottom:8px;">Your subscriptions</div>
-                    <div id="settingsCreatorSubscriptionsList" style="font-size:13px;color:#aaa;">Tap to load subscription history.</div>
-                </div>
-
-                <!-- SUBSCRIPTION HISTORY -->
-                <div style="font-size:13px;color:#888;font-weight:700;margin:24px 4px 10px;text-transform:uppercase;">Subscriptions</div>
-                <div style="background:#111;border-radius:14px;overflow:hidden;border:1px solid #333;">
-                  <button type="button" id="settingsSubscriptionHistoryBtn" style="width:100%;min-height:58px;padding:0 16px;border:0;background:#111;color:#fff;display:flex;align-items:center;text-align:left;font-size:16px;cursor:pointer;">
-                    <span style="font-size:21px;width:36px;">🧾</span><span style="flex:1;">Subscription history &amp; dates</span><span style="color:#777;font-size:22px;">›</span>
+                <div style="background:var(--settings-card, #111);border-radius:14px;overflow:hidden;border:1px solid var(--settings-border, #333);">
+                  <button type="button" id="settingsSubscriptionHistoryBtn" style="width:100%;min-height:58px;padding:0 16px;border:0;background:transparent;color:inherit;display:flex;align-items:center;text-align:left;font-size:16px;cursor:pointer;">
+                    <span style="font-size:21px;width:36px;">🧾</span><span style="flex:1;">Subscription history &amp; dates</span><span style="color:#888;font-size:22px;">›</span>
                   </button>
                 </div>
-                <div id="settingsSubscriptionHistory" style="display:none;margin-top:12px;padding:14px;border-radius:14px;background:var(--settings-card,transparent);color:inherit;"></div>
 
                 <!-- ADMINISTRATION -->
                 <div id="settingsAdminSection" style="display:none;">
@@ -36697,82 +36748,14 @@ window.openProfileSettings = async function (addHistory = true) {
     }
 
     // -------------------------------------------------
-    // SUBSCRIPTION HISTORY & DATES (full accessible list)
+    // SUBSCRIPTION HISTORY opens as its own Settings page.
     // -------------------------------------------------
-    const subscriptionsBtn = document.getElementById("settingsCreatorSubscriptionsBtn");
-    if (subscriptionsBtn) subscriptionsBtn.onclick = async function () {
-        const panel = document.getElementById("settingsCreatorSubscriptionsPanel");
-        const listRoot = document.getElementById("settingsCreatorSubscriptionsList");
-        const chevron = document.getElementById("settingsCreatorSubscriptionsChevron");
-        if (!panel || !listRoot) return;
-        const opening = panel.style.display === "none" || !panel.style.display;
-        panel.style.display = opening ? "block" : "none";
-        if (chevron) chevron.textContent = opening ? "⌄" : "›";
-        if (!opening) return;
-        listRoot.innerHTML = '<div style="padding:8px 0;color:#aaa;">Loading subscription records…</div>';
-        try {
-            const viewerId = String(session?.user?.id || "");
-            if (!viewerId) throw new Error("Please sign in to view subscription history.");
-            const sb = window.supabase || supabase;
-            let admin = false;
-            try { admin = typeof window.isAdmin === "function" && await window.isAdmin(true) === true; } catch (_) {}
-            let allRows = [], from = 0, pageSize = 1000;
-            while (true) {
-                let query = sb.from("creator_subscriptions")
-                    .select("id,subscriber_id,creator_id,status,started_at,expires_at,duration_days,amount_kes")
-                    .order("started_at", {ascending:false}).range(from, from + pageSize - 1);
-                if (!admin) query = query.or(`subscriber_id.eq.${viewerId},creator_id.eq.${viewerId}`);
-                const {data, error} = await query;
-                if (error) throw error;
-                const page = data || [];
-                allRows.push(...page);
-                if (page.length < pageSize) break;
-                from += pageSize;
-            }
-            if (!allRows.length) {
-                listRoot.innerHTML = '<div style="padding:8px 0;color:#aaa;">No subscription records found.</div>';
-                return;
-            }
-            const ids = [...new Set(allRows.flatMap(r => [String(r.subscriber_id), String(r.creator_id)]).filter(Boolean))];
-            const peopleById = {};
-            for (let i = 0; i < ids.length; i += 500) {
-                const {data: people, error: peopleError} = await sb.from("profiles").select("id,username").in("id", ids.slice(i, i + 500));
-                if (peopleError) console.warn("Could not load subscription account names", peopleError);
-                for (const person of (people || [])) peopleById[String(person.id)] = person;
-            }
-            const fmtDateTime = value => {
-                if (!value) return "—";
-                const date = new Date(value);
-                return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(undefined, {year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
-            };
-            const safe = value => typeof window.escapeHtml === "function" ? window.escapeHtml(String(value ?? "")) : String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;", "'":"&#39;"}[c]));
-            listRoot.innerHTML = `<div style="font-size:12px;color:#aaa;margin-bottom:10px;">${allRows.length} record${allRows.length===1?"":"s"} · dates and times shown in your device time zone</div>` + allRows.map(row => {
-                const subscriber = peopleById[String(row.subscriber_id)]?.username || "Subscriber";
-                const creator = peopleById[String(row.creator_id)]?.username || "Creator";
-                const isCreatorRecord = String(row.creator_id) === viewerId;
-                const isSubscriberRecord = String(row.subscriber_id) === viewerId;
-                const relation = admin ? `@${safe(subscriber)} → @${safe(creator)}` : (isCreatorRecord ? `Subscriber: @${safe(subscriber)}` : `Creator: @${safe(creator)}`);
-                const active = String(row.status || "").toLowerCase() === "active" && row.expires_at && new Date(row.expires_at).getTime() > Date.now();
-                const status = active ? "Active" : "Expired";
-                return `<div style="padding:12px 0;border-top:1px solid #292929;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><b style="font-size:13px;">${relation}</b><span style="font-size:12px;font-weight:800;color:${active?"#54d68b":"#ffbd69"};">${status}</span></div><div style="font-size:12px;color:#aaa;line-height:1.65;margin-top:5px;">Started: <b>${fmtDateTime(row.started_at)}</b><br>Expires: <b>${fmtDateTime(row.expires_at)}</b><br>Duration: ${Number(row.duration_days)||0} days${row.amount_kes != null ? ` · KSh ${Number(row.amount_kes).toLocaleString()}` : ""}</div></div>`;
-            }).join("");
-        } catch (error) {
-            console.error("Could not load subscription history from Settings", error);
-            listRoot.innerHTML = `<div style="padding:8px 0;color:#ffbd69;">Could not load subscription history: ${typeof window.escapeHtml === "function" ? window.escapeHtml(error.message || "Please try again.") : "Please try again."}</div>`;
-        }
-    };
+    const subscriptionHistoryBtn = document.getElementById("settingsSubscriptionHistoryBtn");
+    if (subscriptionHistoryBtn) subscriptionHistoryBtn.onclick = () => window.openSubscriptionHistorySettings(true);
 
     // -------------------------------------------------
     // THEME
     // -------------------------------------------------
-
-    const subscriptionHistoryBtn=document.getElementById("settingsSubscriptionHistoryBtn");
-    if(subscriptionHistoryBtn) subscriptionHistoryBtn.onclick=()=>{
-      const panel=document.getElementById("settingsSubscriptionHistory");
-      if(!panel)return;
-      const opening=panel.style.display==='none'; panel.style.display=opening?'block':'none';
-      if(opening) window.renderSubscriptionHistory(panel,false);
-    };
 
     const themeBtn =
         document.getElementById("settingsThemeBtn");
@@ -54584,6 +54567,7 @@ window.getNavigationScrollState = function(screen){
     commentsScreen:["#commentsBody"],
     profileScreen:["#profileScrollContainer","#profileScroll"],
     profileSettingsScreen:["[data-settings-scroll]",".settings-scroll","#profileSettingsScreen"],
+    subscriptionHistorySettingsScreen:["#subscriptionHistorySettingsScreen"],
     editProfileScreen:["#editProfileScroll"],
     languageSettingsScreen:["[data-settings-scroll]","#languageSettingsScreen"],
     privacySettingsScreen:["[data-settings-scroll]","#privacySettingsScreen"]
@@ -54612,6 +54596,7 @@ window.restoreNavigationScroll = function(screen,scrollY){
     commentsScreen:["#commentsBody"],
     profileScreen:["#profileScrollContainer","#profileScroll"],
     profileSettingsScreen:["[data-settings-scroll]",".settings-scroll","#profileSettingsScreen"],
+    subscriptionHistorySettingsScreen:["#subscriptionHistorySettingsScreen"],
     editProfileScreen:["#editProfileScroll"]
   };
   requestAnimationFrame(()=>requestAnimationFrame(()=>{
@@ -55657,6 +55642,7 @@ if (
         "privacySettingsScreen",
         "followRequestsScreen",
         "savedPostsScreen",
+        "subscriptionHistorySettingsScreen",
         "notificationsScreen",
         "inboxScreen",
         "chatScreen",
@@ -55944,7 +55930,8 @@ if (
                 "languageSettingsScreen",
                 "privacySettingsScreen",
                 "followRequestsScreen",
-                "savedPostsScreen"
+                "savedPostsScreen",
+                "subscriptionHistorySettingsScreen"
             ].forEach(id => hideScreen(id));
 
             showScreen("profileSettingsScreen", "block");
@@ -56020,6 +56007,28 @@ if (
         }
     }
 
+
+    // =================================================
+    // SUBSCRIPTION HISTORY SETTINGS CHILD PAGE
+    // =================================================
+    // Restore the mounted child screen without adding another browser-history
+    // entry. This keeps Forward/Back aligned with the central navigation state.
+    if (screen === "subscriptionHistorySettingsScreen") {
+        const userId = data.userId || session?.user?.id || null;
+        if (!userId || typeof window.openSubscriptionHistorySettings !== "function") {
+            console.error("❌ SUBSCRIPTION HISTORY RESTORE: MISSING USER OR OPENER", data);
+            await restoreHome();
+            return false;
+        }
+        try {
+            await window.openSubscriptionHistorySettings(false);
+            return true;
+        } catch (error) {
+            console.error("❌ SUBSCRIPTION HISTORY RESTORE FAILED:", error);
+            await window.openProfileSettings(false);
+            return false;
+        }
+    }
 
     // =================================================
     // EDIT PROFILE
@@ -57795,6 +57804,7 @@ window.addEventListener(
                 const screensWithHiddenTopBar = new Set([
                     "profileScreen",
                     "profileSettingsScreen",
+                    "subscriptionHistorySettingsScreen",
                     "notificationsScreen",
                     "storyViewer",
                     "chatScreen",
