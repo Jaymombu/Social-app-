@@ -28989,12 +28989,12 @@ window.renderSubscriptionHistory = async function(target, adminMode=false){
   const root = typeof target === 'string' ? document.getElementById(target) : target;
   if(!root) return;
   const sb = window.supabase || supabase;
-  const viewerId = String(session?.user?.id || '');
-  if(!viewerId){ root.innerHTML='<p>Sign in to view subscription history.</p>'; return; }
-  // The admin tab itself is gated by the strict admin check. For this renderer,
-  // keep the requested view mode even if the client-side check cache is stale;
-  // premium_subscriptions RLS remains the actual server-side access boundary.
   const isAdmin = adminMode === true;
+  const viewerId = String(session?.user?.id || window.session?.user?.id || '');
+  // Admin history does not depend on the page's cached `session` variable:
+  // adminLoad has already checked the signed-in owner, and the dedicated
+  // RPC independently verifies private.admin_owner on the server.
+  if(!isAdmin && !viewerId){ root.innerHTML='<p>Sign in to view subscription history.</p>'; return; }
   const esc = v => typeof window.escapeHtml === 'function' ? window.escapeHtml(String(v ?? '')) : String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt = v => { if(!v)return '—'; const d=new Date(v); return Number.isNaN(d.getTime())?'—':d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); };
   const active = r => String(r.status||'').toLowerCase()==='active' && r.verified_at && r.started_at && new Date(r.started_at).getTime()<=Date.now() && r.expires_at && new Date(r.expires_at).getTime()>Date.now();
@@ -29038,7 +29038,9 @@ window.renderSubscriptionHistory = async function(target, adminMode=false){
       return;
     }catch(e){
       console.error('SocialApp Premium subscription history:',e);
-      root.innerHTML='<div style="padding:14px;color:#c66;">Could not load SocialApp Premium subscription history. Please try again.</div>';
+      const detail = esc(e?.message || e?.details || e?.hint || 'Unknown database error');
+      root.innerHTML=`<div role="alert" style="padding:14px;border:1px solid rgba(220,80,80,.4);border-radius:12px;color:#e08080;line-height:1.5;"><b>Could not load SocialApp Premium subscription history.</b><div style="font-size:12px;margin-top:7px;overflow-wrap:anywhere;">${detail}</div><button type="button" id="retryAdminPremiumHistory" style="margin-top:12px;padding:9px 13px;border:0;border-radius:9px;background:#1877f2;color:#fff;font-weight:700;">Try again</button></div>`;
+      root.querySelector('#retryAdminPremiumHistory')?.addEventListener('click',()=>window.renderSubscriptionHistory(root,true));
       return;
     }
   }
@@ -30289,6 +30291,7 @@ ${escapeHtml(profile.bio)}
         "inboxScreen",
         "chatScreen",
         "settingsScreen",
+        "profileSettingsScreen",
         "subscriptionHistorySettingsScreen",
         "commentsScreen",
         "storyViewer"
@@ -59426,7 +59429,11 @@ function initAdminSystem(){
       const tabBtn=ev.target.closest?.("[data-admin-tab]");
       const statBtn=ev.target.closest?.("[data-admin-stat]");
       if(tabBtn || statBtn){
-        ev.preventDefault(); ev.stopPropagation();
+        ev.preventDefault();
+        // This capture handler is the single source of tab/stat clicks.
+        // Prevent the button's inline/direct handler from launching a second
+        // concurrent adminLoad and racing its content render.
+        ev.stopImmediatePropagation();
         const target=(tabBtn||statBtn).dataset.adminTab || (tabBtn||statBtn).dataset.adminStat;
         if(target) window.adminLoad(target);
       }
