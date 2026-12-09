@@ -30339,7 +30339,28 @@ window.profileNavigationUserId =
     profileScreen.style.pointerEvents =
         "auto";
 
-    // Do NOT manipulate z-index here.
+    // Profiles opened from Administrator must render above the Admin
+    // screen, not underneath its fixed panel layer. Keep this scoped to
+    // Admin-origin profiles so normal profile/media stacking is unchanged.
+    const openedFromAdmin =
+        navigationSource === "adminPanelScreen" ||
+        navigationSource === "admin";
+
+    if (openedFromAdmin) {
+        const adminPanel = document.getElementById("adminPanelScreen");
+        if (adminPanel) {
+            adminPanel.style.display = "none";
+            adminPanel.style.visibility = "hidden";
+            adminPanel.style.pointerEvents = "none";
+        }
+        profileScreen.style.zIndex = "100000";
+        document.body.classList.add("socialapp-admin-profile-open");
+    } else {
+        profileScreen.style.zIndex = "";
+        document.body.classList.remove("socialapp-admin-profile-open");
+    }
+
+    // Do NOT manipulate z-index for ordinary profile navigation.
     // mediaViewer must be allowed to remain above it.
 
 
@@ -55502,9 +55523,7 @@ window.restoreNavigationState =
                 if(data.adminView === "user" && data.userId && typeof window.adminOpenUser === "function") {
                     await window.adminOpenUser(String(data.userId), true);
                 }
-                if(typeof window.hideTopBar === "function"){
-                    window.hideTopBar();
-                }
+                document.body.classList.add("socialapp-admin-open");
                 return true;
             }
         }catch(error){
@@ -57707,10 +57726,6 @@ window.addEventListener(
                         window.unlockBackground();
                     }
 
-                    if (typeof window.hideTopBar === "function") {
-                        window.hideTopBar();
-                    }
-
                     if (typeof window.navigateToScreen === "function") {
                         window.navigateToScreen(
                             "adminPanelScreen",
@@ -57768,6 +57783,82 @@ window.addEventListener(
                         adminRestoreError
                     );
                 }
+            }
+
+            // =================================================
+            // ADMIN ROOT → SETTINGS (ANDROID / BROWSER BACK)
+            // =================================================
+            // When the physical Back button leaves the Admin root, restore
+            // the captured Settings screen explicitly. Do not rely only on
+            // the generic history restorer: the Admin screen is a fixed,
+            // high-z-index layer and can otherwise remain visible over it.
+            const adminPanelForBack = document.getElementById("adminPanelScreen");
+            const adminWasOpen = document.body.classList.contains("socialapp-admin-open") ||
+                (adminPanelForBack && adminPanelForBack.style.display !== "none" &&
+                 adminPanelForBack.style.visibility !== "hidden");
+            if (adminWasOpen && event.state?.appScreen !== "adminPanelScreen") {
+                const capturedParent = window.__adminParentState || {
+                    appScreen: "profileSettingsScreen",
+                    data: { source: "profile" },
+                    scrollY: 0
+                };
+                const parentScreen = capturedParent.appScreen || "profileSettingsScreen";
+                const parentData = { ...(capturedParent.data || {}) };
+                const parentScrollY = Number(capturedParent.scrollY) || 0;
+
+                if (adminPanelForBack) {
+                    adminPanelForBack.style.display = "none";
+                    adminPanelForBack.style.visibility = "hidden";
+                    adminPanelForBack.style.opacity = "0";
+                    adminPanelForBack.style.pointerEvents = "none";
+                }
+                document.body.classList.remove("socialapp-admin-open", "socialapp-admin-profile-open");
+                if (typeof window.unlockBackground === "function") window.unlockBackground();
+
+                let adminParentRestored = false;
+                if (parentScreen === "profileSettingsScreen" &&
+                    typeof window.openProfileSettings === "function") {
+                    try {
+                        adminParentRestored = await window.openProfileSettings(false) === true;
+                    } catch (adminBackRestoreError) {
+                        console.warn("ADMIN BACK SETTINGS RESTORE FAILED:", adminBackRestoreError);
+                    }
+                }
+                if (!adminParentRestored && typeof window.restoreNavigationState === "function") {
+                    try {
+                        adminParentRestored = await window.restoreNavigationState({
+                            screen: parentScreen,
+                            data: parentData,
+                            scrollY: parentScrollY
+                        }) === true;
+                    } catch (adminBackFallbackError) {
+                        console.warn("ADMIN BACK FALLBACK RESTORE FAILED:", adminBackFallbackError);
+                    }
+                }
+
+                if (parentScreen === "profileSettingsScreen") {
+                    const settingsScreen = document.getElementById("profileSettingsScreen");
+                    if (settingsScreen) {
+                        settingsScreen.style.display = "block";
+                        settingsScreen.style.visibility = "visible";
+                        settingsScreen.style.opacity = "1";
+                        settingsScreen.style.pointerEvents = "auto";
+                        settingsScreen.style.zIndex = "999998";
+                    }
+                    if (window.appNavigation) {
+                        window.appNavigation.current = {
+                            screen: parentScreen,
+                            data: parentData,
+                            scrollY: parentScrollY,
+                            timestamp: Date.now()
+                        };
+                        try {
+                            sessionStorage.setItem("appNavigationState", JSON.stringify(window.appNavigation.current));
+                        } catch (storageError) {}
+                    }
+                    window.restoreNavigationScroll?.(parentScreen, parentScrollY);
+                }
+                return;
             }
 
             // =================================================
@@ -59298,7 +59389,24 @@ function initAdminSystem(){
     return data;
   }
 
+  function ensureAdminScopedStyles(){
+    if(document.getElementById("socialAppAdminScopedStyles")) return;
+    const style=document.createElement("style");
+    style.id="socialAppAdminScopedStyles";
+    style.textContent=`
+      body.socialapp-admin-open #topBar{
+        display:none !important;visibility:hidden !important;
+        opacity:0 !important;pointer-events:none !important;
+      }
+      #adminPanelScreen [data-admin-tab]{flex:0 0 auto!important;white-space:nowrap!important;}
+      #adminPanelScreen [data-admin-tab]:focus-visible{
+        outline:2px solid var(--accent-color,#8a2be2)!important;outline-offset:2px!important;
+      }`;
+    document.head.appendChild(style);
+  }
+
   function screen(){
+    ensureAdminScopedStyles();
     let s=document.getElementById("adminPanelScreen");
     if(s) return s;
     s=document.createElement("div");
@@ -59318,7 +59426,8 @@ function initAdminSystem(){
     });
   }
 
-  function nav(tab){
+  function nav(tab,t){
+    const accent=getComputedStyle(document.documentElement).getPropertyValue("--accent-color").trim()||"#8a2be2";
     const labels={
       dashboard:"📊 Dashboard",
       users:"👥 Users",
@@ -59330,7 +59439,7 @@ function initAdminSystem(){
     };
 
     return ["dashboard","users","posts","comments","reports","premium","subscriptions"]
-      .map(x=>`<button data-admin-tab="${x}" style="flex:1;min-width:85px;border:0;border-radius:10px;padding:10px 6px;background:${tab===x?"#1877f2":"transparent"};color:#fff;font-weight:700;">${x==="reports" ? `🚩 Reports <span data-admin-report-count style="display:inline-flex;min-width:18px;height:18px;padding:0 5px;align-items:center;justify-content:center;margin-left:4px;border-radius:999px;background:#ff3040;color:#fff;font-size:11px;">0</span>` : labels[x]}</button>`)
+      .map(x=>`<button type="button" data-admin-tab="${x}" aria-current="${tab===x?"page":"false"}" style="flex:0 0 auto;min-width:85px;border:1px solid ${tab===x?accent:t.border};border-radius:10px;padding:10px 12px;background:${tab===x?accent:t.card};color:${tab===x?"#fff":t.text};font-weight:700;">${x==="reports" ? `🚩 Reports <span data-admin-report-count style="display:inline-flex;min-width:18px;height:18px;padding:0 5px;align-items:center;justify-content:center;margin-left:4px;border-radius:999px;background:#ff3040;color:#fff;font-size:11px;">0</span>` : labels[x]}</button>`)
       .join("");
   }
 
@@ -59347,7 +59456,7 @@ function initAdminSystem(){
           <div style="flex:1;text-align:center;font-size:19px;font-weight:800;">${title}</div>
           <button id="adminRefresh" style="width:42px;height:42px;border:0;border-radius:50%;background:${t.card};color:${t.text};font-size:19px;">↻</button>
         </div>
-        <div style="display:flex;gap:4px;overflow:auto;padding-top:6px;">${nav(tab)}</div>
+        <div style="display:flex;gap:4px;overflow:auto;padding-top:6px;">${nav(tab,t)}</div>
       </div>
       <div id="adminContent" style="padding:14px 12px 40px;">${body}</div>
     </div>`;
@@ -59447,6 +59556,8 @@ function initAdminSystem(){
     }
 
     hideOthers();
+    ensureAdminScopedStyles();
+    document.body.classList.add("socialapp-admin-open");
 
     const s=screen();
     const t=theme();
@@ -59877,6 +59988,8 @@ function initAdminSystem(){
           data: {
             source: "adminReport",
             tab: adminTab,
+            adminDepth: Number(history.state?.data?.adminDepth || 0),
+            adminParentState: history.state?.data?.adminParentState || null,
             reportId: String(r.id || ""),
             targetType: type,
             targetId: id
@@ -59943,8 +60056,14 @@ function initAdminSystem(){
         window.__adminReportProfileId = id;
 
         await window.openProfile(id, name, {
-          source: "admin",
-          returnSource: "admin"
+          source: "adminPanelScreen",
+          returnSource: "adminPanelScreen",
+          sourceData: {
+            tab: adminScreen?.dataset?.tab || "dashboard",
+            reportId: String(r.id || ""),
+            targetType: type,
+            targetId: id
+          }
         });
 
         // Give the exact reported profile a visible focus treatment.
@@ -60368,63 +60487,164 @@ function initAdminSystem(){
       return false;
     }
 
+    const parentState=history.state ? JSON.parse(JSON.stringify(history.state)) : {
+      appScreen:"profileSettingsScreen",data:{source:"profile"},scrollY:0
+    };
+    // Keep the exact Settings destination outside the history entry too.
+    // Android WebView and desktop browsers can deliver a popstate whose
+    // state has already been replaced by a nested Admin/profile navigation.
+    window.__adminParentState = JSON.parse(JSON.stringify(parentState));
     if(typeof window.navigateToScreen==="function"){
       window.navigateToScreen(
         "adminPanelScreen",
-        {source:"profileSettings",adminDepth:0},
+        {source:"profileSettings",adminDepth:0,adminParentState:parentState},
         addHistory
       );
     }
-
-    // Administrator root is directly above Settings.
     try{
       const hs=history.state;
       if(hs?.appScreen==="adminPanelScreen"){
-        history.replaceState(
-          {...hs,data:{...(hs.data||{}),adminDepth:0,tab:"dashboard"}},
-          "",
-          "#adminPanelScreen"
-        );
+        const rootData={...(hs.data||{}),source:"profileSettings",adminDepth:0,adminParentState:parentState,tab:"dashboard"};
+        history.replaceState({...hs,data:rootData},"","#adminPanelScreen");
+        if(window.appNavigation) window.appNavigation.current={
+          screen:"adminPanelScreen",data:rootData,scrollY:Number(hs.scrollY)||0,timestamp:Date.now()
+        };
       }
     }catch(e){}
-
+    document.body.classList.add("socialapp-admin-open");
     await window.adminLoad("dashboard",true);
     return true;
   };
 
-  window.closeAdminPanel=function(){
-    if(typeof window.stopAdminReportPolling === "function"){
-      window.stopAdminReportPolling();
-    }
+  window.closeAdminPanel=async function(){
+    if(typeof window.stopAdminReportPolling==="function") window.stopAdminReportPolling();
 
     const state=history.state||null;
     const current=window.appNavigation?.current||null;
-    if(state?.appScreen==="adminPanelScreen" || current?.screen==="adminPanelScreen"){
-      const adminDepth=Number(
-        state?.data?.adminDepth ??
-        current?.data?.adminDepth ??
-        0
-      );
+    const isAdminState=state?.appScreen==="adminPanelScreen";
+    const isAdminCurrent=current?.screen==="adminPanelScreen";
+    const data=isAdminState?(state.data||{}):(current?.data||{});
+    const parent=data.adminParentState||{
+      appScreen:"profileSettingsScreen",
+      data:{source:"profile"},
+      scrollY:0
+    };
+    const parentScreen=parent.appScreen||"profileSettingsScreen";
+    const parentData={...(parent.data||{})};
+    const parentScrollY=Number(parent.scrollY)||0;
 
-      // Close Administrator completely and return to the Settings entry
-      // that opened it, rather than stepping through Admin tabs first.
-      if(adminDepth>0){
-        history.go(-(adminDepth+1));
-      }else{
-        history.back();
+    // Do not depend on history.back()/history.go() here. Admin tabs and
+    // report/profile visits can create nested entries whose depth differs
+    // between WebView and browser history. Replace the active Admin entry
+    // with its captured Settings parent and restore that screen directly.
+    const restoredState={
+      appScreen:parentScreen,
+      data:parentData,
+      scrollY:parentScrollY
+    };
+    try{
+      history.replaceState(restoredState,"", "#"+parentScreen);
+    }catch(e){
+      console.warn("ADMIN SETTINGS HISTORY REPLACE FAILED:",e);
+    }
+
+    if(window.appNavigation){
+      window.appNavigation.current={
+        screen:parentScreen,
+        data:parentData,
+        scrollY:parentScrollY,
+        timestamp:Date.now()
+      };
+      try{
+        sessionStorage.setItem("appNavigationState",JSON.stringify(window.appNavigation.current));
+      }catch(e){}
+    }
+
+    const admin=document.getElementById("adminPanelScreen");
+    if(admin){
+      admin.style.display="none";
+      admin.style.visibility="hidden";
+      admin.style.pointerEvents="none";
+    }
+    const profile=document.getElementById("profileScreen");
+    if(profile && profile.style.zIndex==="100000") profile.style.zIndex="";
+    document.body.classList.remove("socialapp-admin-open","socialapp-admin-profile-open");
+
+    if(typeof window.unlockBackground==="function") window.unlockBackground();
+    // Settings is the only valid parent of the Admin panel. Restore it
+    // through its own screen opener rather than the generic history restorer:
+    // this also reactivates an already-mounted Settings DOM in WebView, where
+    // history state can be replaced without changing the visible screen.
+    let restored=false;
+    if(parentScreen==="profileSettingsScreen" &&
+       typeof window.openProfileSettings==="function"){
+      try{
+        restored=await window.openProfileSettings(false)===true;
+      }catch(settingsRestoreError){
+        console.warn("ADMIN SETTINGS DIRECT RESTORE FAILED:",settingsRestoreError);
       }
-      return true;
     }
 
-    const s=document.getElementById("adminPanelScreen");
-    if(s){
-      s.style.display="none";
-      s.style.pointerEvents="none";
+    // Fallback for installations where the Settings opener is unavailable
+    // or Settings was not created yet.
+    if(!restored && typeof window.restoreNavigationState==="function"){
+      try{
+        restored=await window.restoreNavigationState({
+          screen:parentScreen,
+          data:parentData,
+          scrollY:parentScrollY
+        })===true;
+      }catch(navigationRestoreError){
+        console.warn("ADMIN NAVIGATION RESTORE FAILED:",navigationRestoreError);
+      }
     }
 
-    if(typeof window.unlockBackground==="function")window.unlockBackground();
-    if(typeof window.openProfileSettings==="function")window.openProfileSettings(false);
+    // Enforce the final visible state after asynchronous restoration. The
+    // Settings screen must sit above all other screens and Admin must stay
+    // hidden; do not rebuild Home or change its top bar.
+    if(parentScreen==="profileSettingsScreen"){
+      const settings=document.getElementById("profileSettingsScreen");
+      if(settings){
+        settings.style.display="block";
+        settings.style.visibility="visible";
+        settings.style.opacity="1";
+        settings.style.pointerEvents="auto";
+        settings.style.zIndex="999998";
+      }
+      const adminPanel=document.getElementById("adminPanelScreen");
+      if(adminPanel){
+        adminPanel.style.display="none";
+        adminPanel.style.visibility="hidden";
+        adminPanel.style.pointerEvents="none";
+      }
+      document.body.classList.remove("socialapp-admin-open","socialapp-admin-profile-open");
+      if(window.appNavigation){
+        window.appNavigation.current={
+          screen:"profileSettingsScreen",
+          data:parentData,
+          scrollY:parentScrollY,
+          timestamp:Date.now()
+        };
+        try{window.syncNavigationSession?.(window.appNavigation.current);}catch(e){}
+      }
+      window.restoreNavigationScroll?.("profileSettingsScreen",parentScrollY);
+    }
+    return restored || parentScreen==="profileSettingsScreen";
   };
+
+  if(!window.__adminScopedHistoryCleanupBound){
+    window.__adminScopedHistoryCleanupBound=true;
+    window.addEventListener("popstate",function(event){
+      if(event.state?.appScreen==="adminPanelScreen"){
+        document.body.classList.add("socialapp-admin-open");
+        document.body.classList.remove("socialapp-admin-profile-open");
+        const profile=document.getElementById("profileScreen");
+        if(profile) profile.style.zIndex="";
+      }else{
+        document.body.classList.remove("socialapp-admin-open","socialapp-admin-profile-open");
+      }
+    });
+  }
 
   window.bindAdminSettings = async function(){
     const sec=document.getElementById("settingsAdminSection");
