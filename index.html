@@ -28964,110 +28964,38 @@ window.closeProfile = function () {
 // =====================================================
 
 // =====================================================
-// CREATOR SUBSCRIPTION DATES & SUBSCRIBER OVERVIEW
-// RLS remains the authority: creators see their own subscribers,
-// subscribers see their own dates, and the verified admin sees all.
+// SUBSCRIPTION HISTORY — Settings and Administrator Panel
+// Uses creator_subscriptions RLS; administrator access is verified server-side.
 // =====================================================
-window.loadCreatorSubscriptionOverview = async function (profileUserId) {
-  const root = document.getElementById("profileSubscriptionOverview");
-  if (!root || !profileUserId) return;
-  const viewerId = session?.user?.id ? String(session.user.id) : "";
-  if (!viewerId) { root.innerHTML = ""; return; }
+window.renderSubscriptionHistory = async function(target, adminMode=false){
+  const root = typeof target === 'string' ? document.getElementById(target) : target;
+  if(!root) return;
   const sb = window.supabase || supabase;
-  const isOwnProfile = viewerId === String(profileUserId);
-  let admin = false;
-  try { admin = typeof window.isAdmin === "function" && await window.isAdmin(true) === true; }
-  catch (e) { console.warn("Could not verify administrator access for subscription overview", e); }
-
-  const fmt = value => {
-    if (!value) return "—";
-    const d = new Date(value);
-    return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString(undefined, {year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
-  };
-  const escape = value => typeof window.escapeHtml === "function" ? window.escapeHtml(String(value ?? "")) : String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-  const statusFor = row => String(row.status || "").toLowerCase() === "active" && row.expires_at && new Date(row.expires_at).getTime() > Date.now() ? "Active" : "Expired";
-  const cardStyle = "margin:14px 0;padding:14px;border:1px solid rgba(138,43,226,.35);border-radius:14px;background:rgba(138,43,226,.07);color:inherit;";
-  const dateStyle = "font-size:12px;color:#aaa;line-height:1.5;";
-
-  try {
-    let html = "";
-
-    // Subscriber's personal dates on the creator profile they subscribed to.
-    if (!isOwnProfile) {
-      const { data: mine, error: mineError } = await sb.from("creator_subscriptions")
-        .select("id,creator_id,subscriber_id,status,started_at,expires_at,duration_days,amount_kes")
-        .eq("creator_id", String(profileUserId)).eq("subscriber_id", viewerId)
-        .order("started_at", {ascending:false}).limit(1);
-      if (mineError) throw mineError;
-      if (mine?.length) {
-        const row = mine[0];
-        const state = statusFor(row);
-        html += `<section style="${cardStyle}"><div style="font-weight:800;font-size:15px;margin-bottom:9px;">Your creator subscription</div><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;"><span style="font-weight:700;">${state}</span><span style="font-size:12px;color:#bda0e8;">${Number(row.duration_days)||0} days</span></div><div style="${dateStyle}">Started: <b>${fmt(row.started_at)}</b></div><div style="${dateStyle}">Expires: <b>${fmt(row.expires_at)}</b></div></section>`;
-      }
-    }
-
-    // Creator's own subscriber management list.
-    if (isOwnProfile) {
-      const { data: rows, error } = await sb.from("creator_subscriptions")
-        .select("id,subscriber_id,creator_id,status,started_at,expires_at,duration_days,amount_kes")
-        .eq("creator_id", String(profileUserId)).order("started_at", {ascending:false}).limit(2000);
-      if (error) throw error;
-      const latestBySubscriber = new Map();
-      for (const row of (rows || [])) if (!latestBySubscriber.has(String(row.subscriber_id))) latestBySubscriber.set(String(row.subscriber_id), row);
-      const latest = [...latestBySubscriber.values()];
-      const activeCount = latest.filter(row => statusFor(row) === "Active").length;
-      const ids = [...new Set(latest.map(row => String(row.subscriber_id)).filter(Boolean))];
-      let profilesById = {};
-      if (ids.length) {
-        const { data: people, error: peopleError } = await sb.from("profiles").select("id,username,avatar_url").in("id", ids);
-        if (peopleError) console.warn("Could not load subscriber display names", peopleError);
-        for (const person of (people || [])) profilesById[String(person.id)] = person;
-      }
-      const list = latest.map(row => {
-        const person = profilesById[String(row.subscriber_id)] || {};
-        const label = person.username ? "@" + escape(person.username) : "Subscriber";
-        const state = statusFor(row);
-        return `<div style="padding:11px 0;border-top:1px solid rgba(255,255,255,.09);"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;"><b>${label}</b><span style="font-size:12px;font-weight:800;color:${state === "Active" ? "#54d68b" : "#ffbd69"};">${state}</span></div><div style="${dateStyle}">Subscribed: ${fmt(row.started_at)}</div><div style="${dateStyle}">Expires: ${fmt(row.expires_at)}</div></div>`;
-      }).join("");
-      html += `<section style="${cardStyle}"><div style="font-size:15px;font-weight:800;margin-bottom:10px;">Your subscribers</div><div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px;"><div><div style="font-size:23px;font-weight:900;">${latest.length}</div><div style="${dateStyle}">Total subscribers</div></div><div><div style="font-size:23px;font-weight:900;color:#54d68b;">${activeCount}</div><div style="${dateStyle}">Active subscribers</div></div></div>${list || `<div style="${dateStyle}">No creator subscriptions yet.</div>`}</section>`;
-    }
-
-    // Verified administrator: platform-wide totals and recent subscriber records.
-    if (admin) {
-      const { data: rows, error } = await sb.from("creator_subscriptions")
-        .select("id,subscriber_id,creator_id,status,started_at,expires_at,duration_days,amount_kes")
-        .order("started_at", {ascending:false}).limit(2000);
-      if (error) throw error;
-      const latestByPair = new Map();
-      for (const row of (rows || [])) {
-        const key = String(row.creator_id) + ":" + String(row.subscriber_id);
-        if (!latestByPair.has(key)) latestByPair.set(key, row);
-      }
-      const latest = [...latestByPair.values()];
-      const active = latest.filter(row => statusFor(row) === "Active");
-      const ids = [...new Set(latest.flatMap(row => [String(row.subscriber_id), String(row.creator_id)]))];
-      let profilesById = {};
-      if (ids.length) {
-        const { data: people, error: peopleError } = await sb.from("profiles").select("id,username").in("id", ids);
-        if (peopleError) console.warn("Could not load account names for admin subscription overview", peopleError);
-        for (const person of (people || [])) profilesById[String(person.id)] = person;
-      }
-      const list = latest.slice(0,100).map(row => {
-        const subscriber = profilesById[String(row.subscriber_id)]?.username || "Subscriber";
-        const creator = profilesById[String(row.creator_id)]?.username || "Creator";
-        const state = statusFor(row);
-        return `<div style="padding:10px 0;border-top:1px solid rgba(255,255,255,.09);"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><b>@${escape(subscriber)} → @${escape(creator)}</b><span style="font-size:12px;font-weight:800;color:${state === "Active" ? "#54d68b" : "#ffbd69"};">${state}</span></div><div style="${dateStyle}">Started: ${fmt(row.started_at)} · Expires: ${fmt(row.expires_at)}</div></div>`;
-      }).join("");
-      html += `<section style="${cardStyle}"><div style="font-size:15px;font-weight:800;margin-bottom:10px;">Platform creator subscriptions · Admin</div><div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px;"><div><div style="font-size:23px;font-weight:900;">${new Set(latest.map(row => String(row.subscriber_id))).size}</div><div style="${dateStyle}">Total subscribers</div></div><div><div style="font-size:23px;font-weight:900;color:#54d68b;">${new Set(active.map(row => String(row.subscriber_id))).size}</div><div style="${dateStyle}">Active subscribers</div></div></div>${list || `<div style="${dateStyle}">No creator subscriptions found.</div>`}${latest.length > 100 ? `<div style="${dateStyle};margin-top:8px;">Showing the 100 most recent creator/subscriber pairs.</div>` : ""}</section>`;
-    }
-
-    if (document.getElementById("profileSubscriptionOverview") && document.getElementById("profileScreen")?.dataset.userId === String(profileUserId)) {
-      root.innerHTML = html;
-    }
-  } catch (error) {
-    console.error("Creator subscription overview could not be loaded", error);
-    if (root.isConnected) root.innerHTML = `<div style="${cardStyle};font-size:13px;color:#ffbd69;">Subscription details could not be loaded. Please reopen this profile to try again.</div>`;
-  }
+  const viewerId = String(session?.user?.id || '');
+  if(!viewerId){ root.innerHTML='<p>Sign in to view subscription history.</p>'; return; }
+  const isAdmin = adminMode && typeof window.isAdmin === 'function' && await window.isAdmin(true) === true;
+  const esc = v => typeof window.escapeHtml === 'function' ? window.escapeHtml(String(v ?? '')) : String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmt = v => { if(!v)return '—'; const d=new Date(v); return Number.isNaN(d.getTime())?'—':d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); };
+  const active = r => String(r.status||'').toLowerCase()==='active' && r.expires_at && new Date(r.expires_at).getTime()>Date.now();
+  root.innerHTML='<div style="padding:20px;text-align:center;">Loading subscription history…</div>';
+  try{
+    let q=sb.from('creator_subscriptions').select('id,subscriber_id,creator_id,status,started_at,expires_at,duration_days,amount_kes').order('started_at',{ascending:false}).limit(2000);
+    if(!isAdmin) q=q.or(`subscriber_id.eq.${viewerId},creator_id.eq.${viewerId}`);
+    const {data:rows,error}=await q; if(error)throw error;
+    const ids=[...new Set((rows||[]).flatMap(r=>[String(r.subscriber_id),String(r.creator_id)]))];
+    const names={};
+    if(ids.length){const {data:people,error:pe}=await sb.from('profiles').select('id,username').in('id',ids); if(pe)console.warn(pe); for(const p of people||[])names[String(p.id)]=p.username||'User';}
+    const total=(rows||[]).length;
+    const activeCount=(rows||[]).filter(active).length;
+    const cards=(rows||[]).map(r=>{
+      const ownSub=String(r.subscriber_id)===viewerId;
+      const other=ownSub ? `Creator: @${esc(names[String(r.creator_id)]||'Creator')}` : `Subscriber: @${esc(names[String(r.subscriber_id)]||'Subscriber')}`;
+      const creator=isAdmin ? ` · Creator: @${esc(names[String(r.creator_id)]||'Creator')}` : '';
+      const state=active(r)?'Active':'Expired';
+      return `<article style="padding:13px;margin:9px 0;border:1px solid var(--sa-sub-border,rgba(128,128,128,.35));border-radius:13px;background:var(--sa-sub-card,rgba(128,128,128,.08));color:inherit;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><b>${other}${creator}</b><b style="color:${active(r)?'#159957':'#b7791f'}">${state}</b></div><div style="font-size:12px;line-height:1.7;opacity:.85;margin-top:7px;">Started: <b>${fmt(r.started_at)}</b><br>Expires: <b>${fmt(r.expires_at)}</b><br>Duration: ${Number(r.duration_days)||0} days · Amount: KSh ${Number(r.amount_kes)||0}</div></article>`;
+    }).join('');
+    root.innerHTML=`<div style="display:flex;gap:18px;flex-wrap:wrap;margin:4px 0 12px;"><div><b style="font-size:23px;">${total}</b><div style="font-size:12px;opacity:.7;">${isAdmin?'Platform subscription records':'Your subscription records'}</div></div><div><b style="font-size:23px;">${activeCount}</b><div style="font-size:12px;opacity:.7;">Active records</div></div></div>${cards||'<div style="padding:28px;text-align:center;opacity:.7;">No subscription records found.</div>'}`;
+  }catch(e){console.error('Subscription history:',e);root.innerHTML='<div style="padding:14px;color:#c66;">Could not load subscription history. Please try again.</div>';}
 };
 
 window.openProfile = async function (
@@ -30123,7 +30051,6 @@ ${escapeHtml(profile.bio)}
         }
 
 
-        <div id="profileSubscriptionOverview" style="margin:0 14px;"></div>
 
         <div
             id="profileTabs"
@@ -30248,9 +30175,6 @@ window.profileNavigationUserId =
     String(userId);
 
     // Load the viewer's own subscription dates and the permitted creator/admin overview.
-    if (typeof window.loadCreatorSubscriptionOverview === "function") {
-        window.loadCreatorSubscriptionOverview(String(userId));
-    }
 
     profileScreen.style.position =
         "fixed";
@@ -36488,6 +36412,15 @@ window.openProfileSettings = async function (addHistory = true) {
                     <div id="settingsCreatorSubscriptionsList" style="font-size:13px;color:#aaa;">Tap to load subscription history.</div>
                 </div>
 
+                <!-- SUBSCRIPTION HISTORY -->
+                <div style="font-size:13px;color:#888;font-weight:700;margin:24px 4px 10px;text-transform:uppercase;">Subscriptions</div>
+                <div style="background:#111;border-radius:14px;overflow:hidden;border:1px solid #333;">
+                  <button type="button" id="settingsSubscriptionHistoryBtn" style="width:100%;min-height:58px;padding:0 16px;border:0;background:#111;color:#fff;display:flex;align-items:center;text-align:left;font-size:16px;cursor:pointer;">
+                    <span style="font-size:21px;width:36px;">🧾</span><span style="flex:1;">Subscription history &amp; dates</span><span style="color:#777;font-size:22px;">›</span>
+                  </button>
+                </div>
+                <div id="settingsSubscriptionHistory" style="display:none;margin-top:12px;padding:14px;border-radius:14px;background:var(--settings-card,transparent);color:inherit;"></div>
+
                 <!-- ADMINISTRATION -->
                 <div id="settingsAdminSection" style="display:none;">
                     <div style="
@@ -36832,6 +36765,14 @@ window.openProfileSettings = async function (addHistory = true) {
     // -------------------------------------------------
     // THEME
     // -------------------------------------------------
+
+    const subscriptionHistoryBtn=document.getElementById("settingsSubscriptionHistoryBtn");
+    if(subscriptionHistoryBtn) subscriptionHistoryBtn.onclick=()=>{
+      const panel=document.getElementById("settingsSubscriptionHistory");
+      if(!panel)return;
+      const opening=panel.style.display==='none'; panel.style.display=opening?'block':'none';
+      if(opening) window.renderSubscriptionHistory(panel,false);
+    };
 
     const themeBtn =
         document.getElementById("settingsThemeBtn");
@@ -39519,9 +39460,6 @@ window.__watchCreatorSubscriptionAttempt = async function (creatorId, attemptId,
       }
       if (["succeeded", "success", "completed", "paid", "verified", "active"].includes(state) || attempt.verified_at) {
         const finalMessage = "Payment verified. Your creator subscription has been activated.";
-        if (typeof window.loadCreatorSubscriptionOverview === "function") {
-          window.loadCreatorSubscriptionOverview(String(creatorId));
-        }
         setStatus(finalMessage);
         restoreButton("Subscribed ✓", true);
         try {
@@ -59250,10 +59188,11 @@ function initAdminSystem(){
       posts:"📝 Posts",
       comments:"💬 Comments",
       reports:"🚩 Reports",
-      premium:"💳 Premium & Payments"
+      premium:"💳 Premium & Payments",
+      subscriptions:"🧾 Subscriptions"
     };
 
-    return ["dashboard","users","posts","comments","reports","premium"]
+    return ["dashboard","users","posts","comments","reports","premium","subscriptions"]
       .map(x=>`<button data-admin-tab="${x}" style="flex:1;min-width:85px;border:0;border-radius:10px;padding:10px 6px;background:${tab===x?"#1877f2":"transparent"};color:#fff;font-weight:700;">${x==="reports" ? `🚩 Reports <span data-admin-report-count style="display:inline-flex;min-width:18px;height:18px;padding:0 5px;align-items:center;justify-content:center;margin-left:4px;border-radius:999px;background:#ff3040;color:#fff;font-size:11px;">0</span>` : labels[x]}</button>`)
       .join("");
   }
@@ -59371,7 +59310,7 @@ function initAdminSystem(){
     const s=screen();
     const t=theme();
 
-    s.style.cssText=`position:fixed;inset:0;display:block;visibility:visible;opacity:1;pointer-events:auto;background:${t.bg};color:${t.text};z-index:2147483000;overflow-y:auto;-webkit-overflow-scrolling:touch;box-sizing:border-box;`;
+    s.style.cssText=`position:fixed!important;inset:0!important;width:100vw!important;height:100dvh!important;display:block!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important;background:${t.bg}!important;color:${t.text}!important;color-scheme:${document.body.classList.contains("dark")?"dark":"light"};z-index:2147483647!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch;box-sizing:border-box;isolation:isolate;`;
     s.dataset.tab=tab;
 
     // ------------------------------------------------------------
@@ -59454,6 +59393,8 @@ function initAdminSystem(){
         await comments();
       }else if(tab==="premium"){
         await premiumSettings();
+      }else if(tab==="subscriptions"){
+        await window.renderSubscriptionHistory("adminContent",true);
       }else if(tab==="reports"){
         await window.adminReports();
       }else{
