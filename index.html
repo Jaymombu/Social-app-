@@ -29003,35 +29003,19 @@ window.renderSubscriptionHistory = async function(target, adminMode=false){
   // Admin history is SocialApp Premium subscriptions, not creator-to-subscriber purchases.
   if(isAdmin){
     try{
-      const {data:rows,error}=await sb.from('premium_subscriptions')
-        .select('id,user_id,plan_code,status,started_at,expires_at,verified_at,created_at,payment_attempt_id')
-        .order('created_at',{ascending:false}).limit(2000);
+      // Use a narrowly scoped, server-authorized RPC. Direct PostgREST joins
+      // were returning an empty list in the signed-in Admin Panel despite rows
+      // existing in the database; the RPC checks private.admin_owner and
+      // returns only the fields required for this history screen.
+      const {data:rpcRows,error}=await sb.rpc('admin_premium_subscription_history');
       if(error) throw error;
-      const userIds=[...new Set((rows||[]).map(r=>String(r.user_id)).filter(Boolean))];
-      const attemptIds=[...new Set((rows||[]).map(r=>String(r.payment_attempt_id)).filter(Boolean))];
-      const planCodes=[...new Set((rows||[]).map(r=>String(r.plan_code)).filter(Boolean))];
-      const peopleById={}, plansByCode={}, attemptsById={};
-      if(userIds.length){
-        const {data:people,error:pe}=await sb.from('profiles').select('id,username,name,avatar_url').in('id',userIds);
-        if(pe) console.warn('Premium subscriber profiles:',pe);
-        for(const p of people||[]) peopleById[String(p.id)]=p;
-      }
-      if(planCodes.length){
-        const {data:plans,error:ple}=await sb.from('premium_plans').select('code,name,amount_kes,duration_days').in('code',planCodes);
-        if(ple) console.warn('Premium plan details:',ple);
-        for(const plan of plans||[]) plansByCode[String(plan.code)]=plan;
-      }
-      if(attemptIds.length){
-        const {data:attempts,error:ae}=await sb.from('premium_payment_attempts').select('id,amount_kes,plan_duration_days').in('id',attemptIds);
-        if(ae) console.warn('Premium payment details:',ae);
-        for(const a of attempts||[]) attemptsById[String(a.id)]=a;
-      }
-      const total=(rows||[]).length, activeCount=(rows||[]).filter(active).length;
-      const cards=(rows||[]).map(r=>{
-        const profile=peopleById[String(r.user_id)]||{};
-        const displayName=profile.username||profile.name||'User';
-        const plan=plansByCode[String(r.plan_code)]||{};
-        const attempt=attemptsById[String(r.payment_attempt_id)]||{};
+      const rows=Array.isArray(rpcRows) ? rpcRows : [];
+      const total=rows.length, activeCount=rows.filter(active).length;
+      const cards=rows.map(r=>{
+        const displayName=r.username||r.name||'User';
+        const plan={name:r.plan_name,amount_kes:r.plan_amount_kes,duration_days:r.plan_duration_days};
+        const attempt={amount_kes:r.attempt_amount_kes,plan_duration_days:r.attempt_duration_days};
+        const profile={avatar_url:r.avatar_url};
         const isActive=active(r);
         const state=isActive?'Active':(String(r.status||'').toLowerCase()==='active'?'Expired':String(r.status||'Unknown').replace(/_/g,' '));
         const amount=attempt.amount_kes ?? plan.amount_kes;
@@ -36717,8 +36701,36 @@ window.openProfileSettings = async function (addHistory = true) {
                 window.appNavigation?.current?.screen ===
                     "profileSettingsScreen"
             ) {
-
+                // The expected parent is the Profile that opened Settings.
+                // Some Android WebView history stacks can retain a duplicate
+                // Settings entry after a nested child/profile round trip. Go
+                // back normally first; if that leaves Settings active, repair
+                // that exact entry to its recorded Profile parent instead of
+                // trapping the user on Settings.
+                const currentState = history.state || {};
+                const navState = window.appNavigation?.current || {};
+                const returnData = currentState.data?.returnData ||
+                    navState.data?.returnData || {};
+                const returnScrollY = Number(
+                    currentState.data?.returnScrollY ??
+                    navState.data?.returnScrollY ??
+                    currentState.scrollY ?? 0
+                ) || 0;
                 history.back();
+                setTimeout(async () => {
+                    if (history.state?.appScreen !== "profileSettingsScreen") return;
+                    const repairedState = {
+                        appScreen: "profileScreen",
+                        data: { ...returnData, userId: returnData.userId || currentState.data?.userId || navState.data?.userId || session?.user?.id },
+                        scrollY: returnScrollY
+                    };
+                    try { history.replaceState(repairedState, "", "#profileScreen"); } catch (e) {}
+                    await window.restoreNavigationState?.({
+                        screen: "profileScreen",
+                        data: repairedState.data,
+                        scrollY: returnScrollY
+                    });
+                }, 450);
                 return;
             }
 
