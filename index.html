@@ -29001,18 +29001,26 @@ window.renderSubscriptionHistory = async function(target, adminMode=false){
     if(!isAdmin) q=q.or(`subscriber_id.eq.${viewerId},creator_id.eq.${viewerId}`);
     const {data:rows,error}=await q; if(error)throw error;
     const ids=[...new Set((rows||[]).flatMap(r=>[String(r.subscriber_id),String(r.creator_id)]))];
-    const names={};
-    if(ids.length){const {data:people,error:pe}=await sb.from('profiles').select('id,username').in('id',ids); if(pe)console.warn(pe); for(const p of people||[])names[String(p.id)]=p.username||'User';}
+    const names={}, peopleById={};
+    if(ids.length){const {data:people,error:pe}=await sb.from('profiles').select('id,username,name,avatar_url').in('id',ids); if(pe)console.warn(pe); for(const p of people||[]){names[String(p.id)]=p.username||p.name||'User';peopleById[String(p.id)]=p;}}
     const total=(rows||[]).length;
     const activeCount=(rows||[]).filter(active).length;
     const cards=(rows||[]).map(r=>{
       const ownSub=String(r.subscriber_id)===viewerId;
+      const profileUserId=ownSub ? String(r.creator_id) : String(r.subscriber_id);
+      const profile=peopleById[profileUserId]||{};
       const other=ownSub ? `Creator: @${esc(names[String(r.creator_id)]||'Creator')}` : `Subscriber: @${esc(names[String(r.subscriber_id)]||'Subscriber')}`;
       const creator=isAdmin ? ` · Creator: @${esc(names[String(r.creator_id)]||'Creator')}` : '';
       const state=active(r)?'Active':'Expired';
-      return `<article style="padding:13px;margin:9px 0;border:1px solid var(--sa-sub-border,rgba(128,128,128,.35));border-radius:13px;background:var(--sa-sub-card,rgba(128,128,128,.08));color:inherit;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><b>${other}${creator}</b><b style="color:${active(r)?'#159957':'#b7791f'}">${state}</b></div><div style="font-size:12px;line-height:1.7;opacity:.85;margin-top:7px;">Started: <b>${fmt(r.started_at)}</b><br>Expires: <b>${fmt(r.expires_at)}</b><br>Duration: ${Number(r.duration_days)||0} days · Amount: KSh ${Number(r.amount_kes)||0}</div></article>`;
+      const avatar=profile.avatar_url ? `<img src="${esc(profile.avatar_url)}" alt="${esc(profile.username||profile.name||'User')}" style="width:38px;height:38px;border-radius:50%;object-fit:cover;display:block;">` : `<span aria-hidden="true" style="width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(138,43,226,.16);font-weight:700;">${esc((profile.username||profile.name||'U').slice(0,1).toUpperCase())}</span>`;
+      return `<article style="padding:13px;margin:9px 0;border:1px solid var(--sa-sub-border,rgba(128,128,128,.35));border-radius:13px;background:var(--sa-sub-card,rgba(128,128,128,.08));color:inherit;"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;"><b style="min-width:0;overflow-wrap:anywhere;">${other}${creator}</b><div style="display:flex;align-items:center;gap:10px;flex:0 0 auto;"><b style="color:${active(r)?'#159957':'#b7791f'}">${state}</b><button type="button" data-subscription-profile="${esc(profileUserId)}" data-subscription-profile-name="${esc(profile.username||profile.name||'User')}" aria-label="Open ${esc(profile.username||profile.name||'user')} profile" style="padding:0;border:0;background:transparent;border-radius:50%;cursor:pointer;">${avatar}</button></div></div><div style="font-size:12px;line-height:1.7;opacity:.85;margin-top:7px;">Started: <b>${fmt(r.started_at)}</b><br>Expires: <b>${fmt(r.expires_at)}</b><br>Duration: ${Number(r.duration_days)||0} days · Amount: KSh ${Number(r.amount_kes)||0}</div></article>`;
     }).join('');
     root.innerHTML=`<div style="display:flex;gap:18px;flex-wrap:wrap;margin:4px 0 12px;"><div><b style="font-size:23px;">${total}</b><div style="font-size:12px;opacity:.7;">${isAdmin?'Platform subscription records':'Your subscription records'}</div></div><div><b style="font-size:23px;">${activeCount}</b><div style="font-size:12px;opacity:.7;">Active records</div></div></div>${cards||'<div style="padding:28px;text-align:center;opacity:.7;">No subscription records found.</div>'}`;
+    root.querySelectorAll('[data-subscription-profile]').forEach(button=>button.addEventListener('click',()=>{
+      const profileId=button.getAttribute('data-subscription-profile');
+      const profileName=button.getAttribute('data-subscription-profile-name')||'User';
+      if(profileId && typeof window.openProfile==='function') window.openProfile(profileId,profileName,{source:'subscriptionHistory'});
+    }));
   }catch(e){console.error('Subscription history:',e);root.innerHTML='<div style="padding:14px;color:#c66;">Could not load subscription history. Please try again.</div>';}
 };
 
