@@ -10624,16 +10624,20 @@ let socialAppDraftListOpen = false;
 let socialAppDraftSaveQueue = Promise.resolve();
 let socialAppDraftSaveRevision = 0;
 let socialAppDraftLifecycleHandlersInstalled = false;
+let socialAppDraftCloudSyncQueue = Promise.resolve();
 
 function openSocialAppDraftDB() {
   return new Promise((resolve, reject) => {
     if (!window.indexedDB) return reject(new Error("Local draft storage is unavailable."));
-    const request = indexedDB.open(SOCIALAPP_DRAFT_DB, 2);
+    const request = indexedDB.open(SOCIALAPP_DRAFT_DB, 3);
     request.onupgradeneeded = () => {
       const db = request.result;
       const tx = request.transaction;
       if (!db.objectStoreNames.contains(SOCIALAPP_DRAFT_STORE)) {
         db.createObjectStore(SOCIALAPP_DRAFT_STORE, { keyPath: "userId" });
+      }
+      if (!db.objectStoreNames.contains("draftTombstones")) {
+        db.createObjectStore("draftTombstones", { keyPath: "id" });
       }
       if (!db.objectStoreNames.contains(SOCIALAPP_DRAFT_ITEMS)) {
         const items = db.createObjectStore(SOCIALAPP_DRAFT_ITEMS, { keyPath: "id" });
@@ -10696,16 +10700,137 @@ async function writeSocialAppDraft(draft) {
 async function deleteSocialAppDraft(userId, draftId = socialAppActiveDraftId) {
   if (!userId || !draftId) return;
   const db = await openSocialAppDraftDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(SOCIALAPP_DRAFT_ITEMS, "readwrite");
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction([SOCIALAPP_DRAFT_ITEMS, "draftTombstones"], "readwrite");
     const store = tx.objectStore(SOCIALAPP_DRAFT_ITEMS);
     const getReq = store.get(String(draftId));
     getReq.onsuccess = () => {
-      if (getReq.result && String(getReq.result.userId) === String(userId)) store.delete(String(draftId));
+      const row = getReq.result;
+      if (row && String(row.userId) === String(userId)) {
+        tx.objectStore("draftTombstones").put({ id: `${userId}::${draftId}`, userId: String(userId), draftId: String(draftId), deletedAt: Date.now() });
+        store.delete(String(draftId));
+      }
     };
     tx.oncomplete = () => { db.close(); resolve(true); };
     tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error("Could not remove draft.")); };
   });
+  // Local deletion is immediate. A persistent tombstone retries cloud deletion
+  // later if the device is offline, preventing a deleted draft from returning.
+  syncSocialAppDraftCloud().catch(() => {});
+}
+
+async function removeSocialAppDraftTombstone(userId, draftId) {
+  const db = await openSocialAppDraftDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("draftTombstones", "readwrite");
+    tx.objectStore("draftTombstones").delete(`${userId}::${draftId}`);
+    tx.oncomplete = () => { db.close(); resolve(true); };
+    tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+  });
+}
+
+async function listSocialAppDraftTombstones(userId) {
+  const db = await openSocialAppDraftDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("draftTombstones", "readonly");
+    const req = tx.objectStore("draftTombstones").getAll();
+    req.onsuccess = () => { const rows=(req.result||[]).filter(x=>String(x.userId)===String(userId)); db.close(); resolve(rows); };
+    req.onerror = () => { db.close(); reject(req.error); };
+  });
+}
+
+function syncSocialAppDraftCloud() {
+  socialAppDraftCloudSyncQueue = socialAppDraftCloudSyncQueue.catch(() => {}).then(syncSocialAppDraftCloudNow);
+  return socialAppDraftCloudSyncQueue;
+}
+
+async function syncSocialAppDraftCloudNow() {
+  const userId = String(session?.user?.id || "");
+  if (!userId || !supabase) return;
+  const authResult = await supabase.auth.getUser();
+  if (String(authResult?.data?.user?.id || "") !== userId) return;
+
+  // Process pending deletions first so offline deletes cannot be resurrected.
+  const tombstones = await listSocialAppDraftTombstones(userId);
+  for (const tomb of tombstones) {
+    const existing = await supabase.from("post_drafts").select("media_path").eq("user_id", userId).eq("draft_id", tomb.draftId).maybeSingle();
+    if (existing.error) throw existing.error;
+    const { error } = await supabase.from("post_drafts").delete().eq("user_id", userId).eq("draft_id", tomb.draftId);
+    if (error) throw error;
+    if (existing.data?.media_path) {
+      const removeResult = await supabase.storage.from("draft-media").remove([existing.data.media_path]);
+      if (removeResult.error && !/not found|does not exist/i.test(removeResult.error.message || "")) throw removeResult.error;
+    }
+    await removeSocialAppDraftTombstone(userId, tomb.draftId);
+  }
+
+  const cloud = await supabase.from("post_drafts")
+    .select("user_id,draft_id,content,premium,media_path,media_name,media_type,media_last_modified,media_size,updated_at")
+    .eq("user_id", userId).order("updated_at", { ascending: false });
+  if (cloud.error) throw cloud.error;
+  const cloudById = new Map((cloud.data || []).map(row => [String(row.draft_id), row]));
+
+  // Pull newer cloud versions before uploading local copies. This prevents an
+  // older copy on a replacement phone from overwriting a newer cloud draft.
+  for (const row of (cloud.data || [])) {
+    if (String(session?.user?.id || "") !== userId) return;
+    const local = await readSocialAppDraft(userId, row.draft_id);
+    const cloudTime = Date.parse(row.updated_at || "") || 0;
+    if (local && (local.updatedAt || 0) >= cloudTime) continue;
+    let mediaBlob = null;
+    if (row.media_path) {
+      const downloaded = await supabase.storage.from("draft-media").download(row.media_path);
+      if (downloaded.error || !downloaded.data) throw (downloaded.error || new Error("Cloud draft media could not be downloaded."));
+      mediaBlob = downloaded.data;
+    }
+    await writeSocialAppDraft({
+      id: String(row.draft_id), draftId: String(row.draft_id), userId,
+      content: row.content || "", premium: row.premium === true,
+      mediaBlob, cloudMediaPath: row.media_path || null,
+      mediaName: row.media_name || "", mediaType: row.media_type || "",
+      mediaLastModified: row.media_last_modified || Date.now(),
+      mediaSize: Number(row.media_size || mediaBlob?.size || 0), updatedAt: cloudTime || Date.now()
+    });
+  }
+
+  const localRows = await listSocialAppDrafts(userId);
+  for (const draft of localRows) {
+    if (String(session?.user?.id || "") !== userId) return;
+    const cloudRow = cloudById.get(String(draft.id));
+    const localTime = Number(draft.updatedAt || 0);
+    const cloudTime = cloudRow ? (Date.parse(cloudRow.updated_at || "") || 0) : 0;
+    if (cloudRow && cloudTime >= localTime) continue;
+
+    let mediaPath = draft.cloudMediaPath || cloudRow?.media_path || null;
+    if (draft.mediaBlob && draft.mediaBlob.size) {
+      const ext = (String(draft.mediaName || "").match(/\.([a-z0-9]{1,8})$/i)?.[1] || "bin").toLowerCase();
+      mediaPath = `${userId}/${encodeURIComponent(draft.id)}.${ext}`;
+      const upload = await supabase.storage.from("draft-media").upload(mediaPath, draft.mediaBlob, {
+        upsert: true, contentType: draft.mediaType || draft.mediaBlob.type || "application/octet-stream",
+        cacheControl: "3600"
+      });
+      if (upload.error) throw upload.error;
+    }
+    const payload = {
+      user_id: userId, draft_id: String(draft.id), content: draft.content || "",
+      premium: draft.premium === true, media_path: mediaPath,
+      media_name: draft.mediaName || null, media_type: draft.mediaType || null,
+      media_last_modified: draft.mediaLastModified || null, media_size: draft.mediaSize || 0,
+      updated_at: new Date(draft.updatedAt || Date.now()).toISOString()
+    };
+    const saved = await supabase.from("post_drafts").upsert(payload, { onConflict: "user_id,draft_id" });
+    if (saved.error) throw saved.error;
+    if (cloudRow?.media_path && cloudRow.media_path !== mediaPath) {
+      const oldMedia = await supabase.storage.from("draft-media").remove([cloudRow.media_path]);
+      if (oldMedia.error) console.warn("Old cloud draft media cleanup pending:", oldMedia.error);
+    }
+    const latest = await readSocialAppDraft(userId, draft.id);
+    if (latest && mediaPath && latest.cloudMediaPath !== mediaPath) {
+      await writeSocialAppDraft({ ...latest, cloudMediaPath: mediaPath });
+    }
+  }
+  await refreshSocialAppDraftList();
+  setSocialAppDraftStatus("Drafts backed up and synced");
 }
 
 function setSocialAppDraftStatus(message, isError = false) {
@@ -10799,6 +10924,7 @@ async function saveSocialAppPostDraft() {
         mediaType: snapshot.selectedFile?.type || previous?.mediaType || "",
         mediaLastModified: snapshot.selectedFile?.lastModified || previous?.mediaLastModified || Date.now(),
         mediaSize: mediaBlob?.size || 0,
+        cloudMediaPath: previous?.cloudMediaPath || null,
         updatedAt: Date.now()
       };
       await writeSocialAppDraft(draft);
@@ -10806,8 +10932,12 @@ async function saveSocialAppPostDraft() {
       if (socialAppActiveDraftId === snapshot.activeId) socialAppActiveDraftId = id;
       const discardButton = document.getElementById("discardPostDraftBtn");
       if (discardButton && socialAppActiveDraftId === id) discardButton.style.display = "inline-flex";
-      if (socialAppDraftSaveRevision === snapshot.revision) setSocialAppDraftStatus("Saved on this device");
+      if (socialAppDraftSaveRevision === snapshot.revision) setSocialAppDraftStatus("Saved on this device · backing up…");
       await refreshSocialAppDraftList();
+      syncSocialAppDraftCloud().catch(error => {
+        console.warn("SocialApp cloud draft backup pending:", error);
+        if (socialAppDraftSaveRevision === snapshot.revision) setSocialAppDraftStatus("Saved on this device · cloud backup will retry", false);
+      });
     } catch (error) {
       console.warn("SocialApp draft save failed:", error);
       const quotaError = error?.name === "QuotaExceededError" || /quota|storage full/i.test(String(error?.message || ""));
@@ -10895,6 +11025,7 @@ function installSocialAppDraftAutosave() {
       if (document.visibilityState === "hidden") flushDraftBeforeLeaving();
     });
     window.addEventListener("pagehide", flushDraftBeforeLeaving);
+    window.addEventListener("online", () => syncSocialAppDraftCloud().catch(() => {}));
   }
   newButton?.addEventListener("click",async()=>{
     clearTimeout(socialAppDraftSaveTimer);
@@ -10923,7 +11054,13 @@ function installSocialAppDraftAutosave() {
       discardButton.style.display="none"; await refreshSocialAppDraftList(); setSocialAppDraftStatus("Draft discarded");
     } catch(error) { console.warn("SocialApp draft discard failed:",error); setSocialAppDraftStatus("Could not discard this draft",true); }
   });
-  refreshSocialAppDraftList().then(restoreSocialAppPostDraft).catch(restoreSocialAppPostDraft);
+  refreshSocialAppDraftList()
+    .then(() => syncSocialAppDraftCloud().catch(error => {
+      console.warn("SocialApp cloud draft sync pending:", error);
+      setSocialAppDraftStatus("Local drafts ready · cloud sync will retry", false);
+    }))
+    .then(restoreSocialAppPostDraft)
+    .catch(restoreSocialAppPostDraft);
 }
 
 async function createPostInternal() {
