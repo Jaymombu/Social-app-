@@ -7867,7 +7867,51 @@ window.openAppAppearanceSettings = async function() {
         <div id="saAppAppearanceMsg" role="status" aria-live="polite" style="font-size:13px;color:#c9a7e8;min-height:20px;"></div>
       </div>`;
     document.body.appendChild(screen);
-    screen.querySelector('#saAppearanceBack').onclick=()=>{screen.style.display='none';const settings=document.getElementById('profileSettingsScreen');if(settings)settings.style.display='block';};
+    if(!document.getElementById("saAppearanceThemeCss")){
+      const appearanceCss=document.createElement("style");
+      appearanceCss.id="saAppearanceThemeCss";
+      appearanceCss.textContent=`
+        #appAppearanceSettingsScreen{background:#0b0b0d!important;color:#f5f5f7!important}
+        #appAppearanceSettingsScreen header{background:#101012!important;border-bottom-color:#303036!important}
+        #appAppearanceSettingsScreen p,#appAppearanceSettingsScreen label{color:#b9b9c2!important}
+        #appAppearanceSettingsScreen select,#appAppearanceSettingsScreen input[type=color]{background:#211a2b!important;color:#fff!important;border-color:#59436b!important}
+        #appAppearanceSettingsScreen #saAppearanceBack{background:#24242a!important;color:#fff!important}
+        #appAppearanceSettingsScreen #saSaveAppAppearance{background:var(--sa-accent,#8a2be2)!important;color:#fff!important}
+        #appAppearanceSettingsScreen #saAppAppearanceMsg{color:var(--sa-accent,#c9a7e8)!important}
+        body.light #appAppearanceSettingsScreen{background:#f5f5f8!important;color:#19191f!important}
+        body.light #appAppearanceSettingsScreen header{background:#fff!important;border-bottom-color:#dedee5!important}
+        body.light #appAppearanceSettingsScreen p,body.light #appAppearanceSettingsScreen label{color:#555560!important}
+        body.light #appAppearanceSettingsScreen select,body.light #appAppearanceSettingsScreen input[type=color]{background:#fff!important;color:#19191f!important;border-color:#d0cbd8!important}
+        body.light #appAppearanceSettingsScreen #saAppearanceBack{background:#ececf1!important;color:#19191f!important}
+        body.light #appAppearanceSettingsScreen #saAppAppearanceMsg{color:var(--sa-accent,#6f22bd)!important}
+        /* Light theme: override legacy inline light-on-dark colours throughout this page. */
+        body.light #appAppearanceSettingsScreen,
+        body.light #appAppearanceSettingsScreen > div{background:#f5f5f8!important;color:#19191f!important}
+        body.light #appAppearanceSettingsScreen :is(strong,p,label,span,small,h1,h2,h3,div){color:#292832!important}
+        body.light #appAppearanceSettingsScreen header{background:#fff!important;color:#19191f!important;border-bottom:1px solid #dedee5!important}
+        body.light #appAppearanceSettingsScreen header strong{color:#19191f!important}
+        body.light #appAppearanceSettingsScreen > div > p{color:#555560!important}
+        body.light #appAppearanceSettingsScreen > div > div[style*="font-size:13px"]{color:#292832!important}
+        body.light #appAppearanceSettingsScreen label{color:#42424d!important}
+        body.light #appAppearanceSettingsScreen select,
+        body.light #appAppearanceSettingsScreen select option{background:#fff!important;color:#19191f!important;border:1px solid #c9c9d3!important;opacity:1!important}
+        body.light #appAppearanceSettingsScreen input[type="color"]{background:#fff!important;border:1px solid #c9c9d3!important}
+        body.light #appAppearanceSettingsScreen #saAppearanceBack{background:#e9e9ef!important;color:#19191f!important;border:1px solid #d3d3dc!important}
+        body.light #appAppearanceSettingsScreen #saSaveAppAppearance{background:var(--sa-accent,#8a2be2)!important;color:#fff!important}
+        body.light #appAppearanceSettingsScreen #saSaveAppAppearance *{color:#fff!important}
+        body.light #appAppearanceSettingsScreen #saAppAppearanceMsg{color:var(--sa-accent,#6f22bd)!important}
+      `;
+      document.head.appendChild(appearanceCss);
+    }
+    screen.querySelector('#saAppearanceBack').onclick=()=>{
+      if(history.state?.appScreen==="appAppearanceSettingsScreen"){
+        history.back();
+        return;
+      }
+      screen.style.display='none';
+      const settings=document.getElementById('profileSettingsScreen');
+      if(settings)settings.style.display='block';
+    };
     screen.querySelector('#saSaveAppAppearance').onclick=()=>window.saveUserAppAppearance();
     screen.querySelectorAll('select,input[type="color"]').forEach(control=>{
       control.addEventListener('change',()=>{
@@ -7877,8 +7921,19 @@ window.openAppAppearanceSettings = async function() {
       });
     });
   }
+  const currentHistoryState=history.state||{};
+  if(currentHistoryState.appScreen!=="appAppearanceSettingsScreen" &&
+     typeof window.navigateToScreen==="function"){
+    window.navigateToScreen("appAppearanceSettingsScreen",{source:"profileSettings"},true);
+  }else if(currentHistoryState.appScreen!=="appAppearanceSettingsScreen"){
+    const parent={appScreen:currentHistoryState.appScreen||"profileSettingsScreen",data:currentHistoryState.data||{source:"profile"},scrollY:Number(currentHistoryState.scrollY)||0};
+    history.pushState({appScreen:"appAppearanceSettingsScreen",data:{source:"profileSettings",parent},scrollY:0},"","#appAppearanceSettingsScreen");
+  }
   const settings=document.getElementById('profileSettingsScreen');if(settings)settings.style.display='none';
   screen.style.display='block';
+  screen.style.visibility='visible';
+  screen.style.opacity='1';
+  screen.style.pointerEvents='auto';
   let sb=window.supabase||null;
   if(!sb){for(let i=0;i<100&&!sb;i++){await new Promise(resolve=>setTimeout(resolve,100));sb=window.supabase||null;}}
   let activeId=null;
@@ -57689,6 +57744,49 @@ window.addEventListener(
 
                 window._nestedAvatarOpen = false;
                 return;
+            }
+
+            // =================================================
+            // PERSONAL APPEARANCE → SETTINGS (ANDROID / BROWSER BACK)
+            // =================================================
+            // This page is a fixed overlay, not a normal screen container.
+            // Remove it explicitly when history returns to Settings so it
+            // cannot remain visible above the restored Settings page.
+            const appearanceOverlay=document.getElementById("appAppearanceSettingsScreen");
+            if(appearanceOverlay && event.state?.appScreen==="appAppearanceSettingsScreen"){
+                appearanceOverlay.style.display="block";
+                appearanceOverlay.style.visibility="visible";
+                appearanceOverlay.style.opacity="1";
+                appearanceOverlay.style.pointerEvents="auto";
+                const settings=document.getElementById("profileSettingsScreen");
+                if(settings) settings.style.display="none";
+                if(window.appNavigation){
+                    window.appNavigation.current={screen:"appAppearanceSettingsScreen",data:{...(event.state.data||{})},scrollY:Number(event.state.scrollY)||0,timestamp:Date.now()};
+                    try{window.syncNavigationSession?.(window.appNavigation.current);}catch(e){}
+                }
+                return;
+            }
+            if(appearanceOverlay && appearanceOverlay.style.display!=="none" &&
+               event.state?.appScreen!=="appAppearanceSettingsScreen"){
+                appearanceOverlay.style.display="none";
+                appearanceOverlay.style.visibility="hidden";
+                appearanceOverlay.style.opacity="0";
+                appearanceOverlay.style.pointerEvents="none";
+                if(event.state?.appScreen==="profileSettingsScreen"){
+                    const settings=document.getElementById("profileSettingsScreen");
+                    if(settings){
+                        settings.style.display="block";
+                        settings.style.visibility="visible";
+                        settings.style.opacity="1";
+                        settings.style.pointerEvents="auto";
+                    }
+                    if(window.appNavigation){
+                        window.appNavigation.current={screen:"profileSettingsScreen",data:{...(event.state.data||{})},scrollY:Number(event.state.scrollY)||0,timestamp:Date.now()};
+                        try{window.syncNavigationSession?.(window.appNavigation.current);}catch(e){}
+                    }
+                    window.restoreNavigationScroll?.("profileSettingsScreen",Number(event.state.scrollY)||0);
+                    return;
+                }
             }
 
             // =================================================
