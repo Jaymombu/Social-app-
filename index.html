@@ -10611,6 +10611,186 @@ function escapeHtml(text) {
   return div.innerHTML;
 }
 
+// ======================================
+// SOCIALAPP AUTOMATIC POST DRAFTS
+// Drafts are stored locally per account in IndexedDB. Media is kept as a Blob,
+// so unfinished image/video attachments can also be recovered after a restart.
+// ======================================
+const SOCIALAPP_DRAFT_DB = "socialapp_local_drafts_v1";
+const SOCIALAPP_DRAFT_STORE = "drafts";
+let socialAppDraftSaveTimer = null;
+
+function openSocialAppDraftDB() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error("Local draft storage is unavailable."));
+    const request = indexedDB.open(SOCIALAPP_DRAFT_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(SOCIALAPP_DRAFT_STORE)) {
+        db.createObjectStore(SOCIALAPP_DRAFT_STORE, { keyPath: "userId" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Could not open local draft storage."));
+  });
+}
+
+async function readSocialAppDraft(userId) {
+  if (!userId) return null;
+  const db = await openSocialAppDraftDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SOCIALAPP_DRAFT_STORE, "readonly");
+    const request = tx.objectStore(SOCIALAPP_DRAFT_STORE).get(String(userId));
+    request.onsuccess = () => { db.close(); resolve(request.result || null); };
+    request.onerror = () => { db.close(); reject(request.error); };
+  });
+}
+
+async function writeSocialAppDraft(draft) {
+  const db = await openSocialAppDraftDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SOCIALAPP_DRAFT_STORE, "readwrite");
+    tx.objectStore(SOCIALAPP_DRAFT_STORE).put(draft);
+    tx.oncomplete = () => { db.close(); resolve(true); };
+    tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error("Could not save draft.")); };
+  });
+}
+
+async function deleteSocialAppDraft(userId) {
+  if (!userId) return;
+  const db = await openSocialAppDraftDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SOCIALAPP_DRAFT_STORE, "readwrite");
+    tx.objectStore(SOCIALAPP_DRAFT_STORE).delete(String(userId));
+    tx.oncomplete = () => { db.close(); resolve(true); };
+    tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error("Could not remove draft.")); };
+  });
+}
+
+function setSocialAppDraftStatus(message, isError = false) {
+  const status = document.getElementById("postDraftStatus");
+  if (!status) return;
+  status.textContent = message;
+  status.style.color = isError ? "#c0392b" : "var(--text-color, #888)";
+}
+
+async function saveSocialAppPostDraft() {
+  const userId = session?.user?.id;
+  const input = document.getElementById("postInput");
+  const mediaInput = document.getElementById("mediaInput");
+  if (!userId || !input || !mediaInput) return;
+
+  try {
+    const previous = await readSocialAppDraft(userId).catch(() => null);
+    const selectedFile = mediaInput.files?.[0] || null;
+    const premiumChoice = document.getElementById("postVisibilityPremium");
+    const draft = {
+      userId: String(userId),
+      content: input.value || "",
+      premium: premiumChoice?.checked === true,
+      mediaBlob: selectedFile ? selectedFile.slice(0, selectedFile.size, selectedFile.type) : (previous?.mediaBlob || null),
+      mediaName: selectedFile?.name || previous?.mediaName || "",
+      mediaType: selectedFile?.type || previous?.mediaType || "",
+      mediaLastModified: selectedFile?.lastModified || previous?.mediaLastModified || Date.now(),
+      updatedAt: Date.now()
+    };
+
+    const hasContent = !!draft.content.trim() || !!draft.mediaBlob || draft.premium;
+    if (!hasContent) {
+      if (previous) await deleteSocialAppDraft(userId);
+      setSocialAppDraftStatus("No draft yet");
+      return;
+    }
+    await writeSocialAppDraft(draft);
+    const discardButton = document.getElementById("discardPostDraftBtn");
+    if (discardButton) discardButton.style.display = "inline-flex";
+    setSocialAppDraftStatus("Draft saved automatically");
+  } catch (error) {
+    console.warn("SocialApp draft save failed:", error);
+    setSocialAppDraftStatus("Draft could not be saved on this device", true);
+  }
+}
+
+function scheduleSocialAppPostDraftSave() {
+  clearTimeout(socialAppDraftSaveTimer);
+  setSocialAppDraftStatus("Saving draft…");
+  socialAppDraftSaveTimer = setTimeout(saveSocialAppPostDraft, 500);
+}
+
+async function restoreSocialAppPostDraft() {
+  const userId = session?.user?.id;
+  const input = document.getElementById("postInput");
+  const mediaInput = document.getElementById("mediaInput");
+  if (!userId || !input || !mediaInput) return;
+
+  try {
+    const draft = await readSocialAppDraft(userId);
+    if (!draft) {
+      const discardButton = document.getElementById("discardPostDraftBtn");
+      if (discardButton) discardButton.style.display = "none";
+      setSocialAppDraftStatus("No draft yet");
+      return;
+    }
+    const discardButton = document.getElementById("discardPostDraftBtn");
+    if (discardButton) discardButton.style.display = "inline-flex";
+    if (!input.value && draft.content) input.value = draft.content;
+    const premiumChoice = document.getElementById("postVisibilityPremium");
+    if (premiumChoice) premiumChoice.checked = draft.premium === true;
+
+    if (draft.mediaBlob) {
+      try {
+        const restoredFile = new File(
+          [draft.mediaBlob],
+          draft.mediaName || "draft-media",
+          { type: draft.mediaType || draft.mediaBlob.type || "application/octet-stream", lastModified: draft.mediaLastModified || Date.now() }
+        );
+        const transfer = new DataTransfer();
+        transfer.items.add(restoredFile);
+        mediaInput.files = transfer.files;
+        setSocialAppDraftStatus("Draft restored, including its attachment");
+      } catch (mediaRestoreError) {
+        // The saved Blob remains available to createPostInternal even if this
+        // WebView does not allow restoring a FileList into the file input.
+        setSocialAppDraftStatus("Draft restored; attachment will be included when publishing");
+      }
+    } else {
+      setSocialAppDraftStatus("Draft restored");
+    }
+  } catch (error) {
+    console.warn("SocialApp draft restore failed:", error);
+    setSocialAppDraftStatus("Could not restore the saved draft", true);
+  }
+}
+
+function installSocialAppDraftAutosave() {
+  const input = document.getElementById("postInput");
+  const mediaInput = document.getElementById("mediaInput");
+  const premiumChoice = document.getElementById("postVisibilityPremium");
+  const discardButton = document.getElementById("discardPostDraftBtn");
+  if (!input || !mediaInput || input.dataset.draftAutosaveInstalled === "true") return;
+
+  input.dataset.draftAutosaveInstalled = "true";
+  input.addEventListener("input", scheduleSocialAppPostDraftSave);
+  mediaInput.addEventListener("change", scheduleSocialAppPostDraftSave);
+  premiumChoice?.addEventListener("change", scheduleSocialAppPostDraftSave);
+  discardButton?.addEventListener("click", async () => {
+    clearTimeout(socialAppDraftSaveTimer);
+    input.value = "";
+    mediaInput.value = "";
+    if (premiumChoice) premiumChoice.checked = false;
+    try {
+      await deleteSocialAppDraft(session?.user?.id);
+      discardButton.style.display = "none";
+      setSocialAppDraftStatus("Draft discarded");
+    } catch (error) {
+      console.warn("SocialApp draft discard failed:", error);
+      setSocialAppDraftStatus("Could not discard the saved draft", true);
+    }
+  });
+
+  restoreSocialAppPostDraft();
+}
+
 async function createPostInternal() {
 
   const input =
@@ -10696,8 +10876,21 @@ async function createPostInternal() {
   ? await detectLanguage(content)
   : "unknown";
 
-  const file =
-    mediaInput.files[0];
+  let file = mediaInput.files?.[0] || null;
+  if (!file) {
+    try {
+      const savedDraft = await readSocialAppDraft(session.user.id);
+      if (savedDraft?.mediaBlob) {
+        file = new File(
+          [savedDraft.mediaBlob],
+          savedDraft.mediaName || "draft-media",
+          { type: savedDraft.mediaType || savedDraft.mediaBlob.type || "application/octet-stream", lastModified: savedDraft.mediaLastModified || Date.now() }
+        );
+      }
+    } catch (draftMediaError) {
+      console.warn("Could not recover saved draft attachment:", draftMediaError);
+    }
+  }
 
   let mediaUrl = null;
   let mediaType = null;
@@ -10901,6 +11094,14 @@ if (error) {
 
   input.value = "";
   mediaInput.value = "";
+  try {
+    await deleteSocialAppDraft(session.user.id);
+    const discardButton = document.getElementById("discardPostDraftBtn");
+    if (discardButton) discardButton.style.display = "none";
+    setSocialAppDraftStatus("Post published — draft cleared");
+  } catch (draftCleanupError) {
+    console.warn("Published post draft cleanup failed:", draftCleanupError);
+  }
 
   // Premium is an explicit one-post override. Reset it only after the post
   // has been inserted successfully so the next ordinary post follows account
@@ -41809,6 +42010,7 @@ function attachEvents() {
   if (postBtn) {
     postBtn.onclick = createPost;
   }
+  installSocialAppDraftAutosave();
 
   // Configure independent per-post audience controls. Premium is disabled for
   // ordinary users without active SocialApp Premium; the administrator is exempt.
@@ -44041,6 +44243,10 @@ if (
           <div class="composer-row">
             <input type="file" id="mediaInput" accept="image/*,video/*" />
             <button id="postBtn">Post</button>
+          </div>
+          <div class="post-draft-controls" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:7px;">
+            <small id="postDraftStatus" aria-live="polite" style="color:var(--text-color,#888);">Drafts save automatically on this device</small>
+            <button id="discardPostDraftBtn" type="button" style="display:none;border:1px solid var(--border-color,#777);border-radius:8px;padding:6px 9px;background:transparent;color:var(--text-color,inherit);">Discard draft</button>
           </div>
           <label id="postAudienceHint" style="display:block;margin-top:8px;font-size:13px;line-height:1.45;color:var(--text-color,#ddd)">New posts follow your saved account visibility.</label>
           <div id="postVisibilityChoices" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
