@@ -10745,10 +10745,30 @@ function syncSocialAppDraftCloud() {
 }
 
 async function syncSocialAppDraftCloudNow() {
-  const userId = String(session?.user?.id || "");
-  if (!userId || !supabase) return;
+  if (!supabase) throw new Error("SocialApp could not connect to cloud draft storage.");
+
+  // Resolve the authenticated account from Supabase itself. The global app
+  // session can briefly lag behind the restored auth session on startup/resume.
+  const sessionResult = await supabase.auth.getSession();
+  if (sessionResult.error) throw sessionResult.error;
+  const authSession = sessionResult.data?.session;
+  const userId = String(authSession?.user?.id || "");
+  if (!userId) return;
+
   const authResult = await supabase.auth.getUser();
-  if (String(authResult?.data?.user?.id || "") !== userId) return;
+  if (authResult.error) throw authResult.error;
+  if (String(authResult?.data?.user?.id || "") !== userId) {
+    throw new Error("Your login session changed while drafts were loading. Please retry.");
+  }
+  // Keep the app's account reference aligned with the verified Supabase user.
+  session = authSession;
+  currentUser = authSession.user;
+
+  const isSameAuthenticatedUser = async () => {
+    const check = await supabase.auth.getUser();
+    if (check.error) throw check.error;
+    return String(check.data?.user?.id || "") === userId;
+  };
 
   // Process pending deletions first so offline deletes cannot be resurrected.
   const tombstones = await listSocialAppDraftTombstones(userId);
@@ -10772,16 +10792,23 @@ async function syncSocialAppDraftCloudNow() {
 
   // Pull newer cloud versions before uploading local copies. This prevents an
   // older copy on a replacement phone from overwriting a newer cloud draft.
+  let mediaRestoreFailures = 0;
   for (const row of (cloud.data || [])) {
-    if (String(session?.user?.id || "") !== userId) return;
+    if (!(await isSameAuthenticatedUser())) return;
     const local = await readSocialAppDraft(userId, row.draft_id);
     const cloudTime = Date.parse(row.updated_at || "") || 0;
     if (local && (local.updatedAt || 0) >= cloudTime) continue;
-    let mediaBlob = null;
+    let mediaBlob = local?.mediaBlob || null;
     if (row.media_path) {
       const downloaded = await supabase.storage.from("draft-media").download(row.media_path);
-      if (downloaded.error || !downloaded.data) throw (downloaded.error || new Error("Cloud draft media could not be downloaded."));
-      mediaBlob = downloaded.data;
+      if (downloaded.error || !downloaded.data) {
+        // A missing/unavailable attachment must never prevent the draft text
+        // or other drafts from being restored.
+        mediaRestoreFailures++;
+        console.warn("SocialApp draft attachment restore pending:", row.draft_id, downloaded.error);
+      } else {
+        mediaBlob = downloaded.data;
+      }
     }
     await writeSocialAppDraft({
       id: String(row.draft_id), draftId: String(row.draft_id), userId,
@@ -10795,7 +10822,7 @@ async function syncSocialAppDraftCloudNow() {
 
   const localRows = await listSocialAppDrafts(userId);
   for (const draft of localRows) {
-    if (String(session?.user?.id || "") !== userId) return;
+    if (!(await isSameAuthenticatedUser())) return;
     const cloudRow = cloudById.get(String(draft.id));
     const localTime = Number(draft.updatedAt || 0);
     const cloudTime = cloudRow ? (Date.parse(cloudRow.updated_at || "") || 0) : 0;
@@ -10830,7 +10857,9 @@ async function syncSocialAppDraftCloudNow() {
     }
   }
   await refreshSocialAppDraftList();
-  setSocialAppDraftStatus("Drafts backed up and synced");
+  setSocialAppDraftStatus(mediaRestoreFailures
+    ? `Drafts restored; ${mediaRestoreFailures} attachment(s) need retry`
+    : "Drafts backed up and synced");
 }
 
 function setSocialAppDraftStatus(message, isError = false) {
@@ -11007,7 +11036,18 @@ function installSocialAppDraftAutosave() {
   input.addEventListener("input",scheduleSocialAppPostDraftSave);
   mediaInput.addEventListener("change",scheduleSocialAppPostDraftSave);
   premiumChoice?.addEventListener("change",scheduleSocialAppPostDraftSave);
-  toggle?.addEventListener("click",async()=>{ socialAppDraftListOpen=!socialAppDraftListOpen; await refreshSocialAppDraftList(); });
+  toggle?.addEventListener("click",async()=>{
+    socialAppDraftListOpen=!socialAppDraftListOpen;
+    if (socialAppDraftListOpen) {
+      setSocialAppDraftStatus("Checking cloud drafts…");
+      try { await syncSocialAppDraftCloud(); }
+      catch(error) {
+        console.warn("SocialApp draft recovery retry failed:", error);
+        setSocialAppDraftStatus("Cloud drafts could not be loaded. Check your connection and tap Drafts to retry.", true);
+      }
+    }
+    await refreshSocialAppDraftList();
+  });
 
   if (!socialAppDraftLifecycleHandlersInstalled) {
     socialAppDraftLifecycleHandlersInstalled = true;
@@ -11054,13 +11094,19 @@ function installSocialAppDraftAutosave() {
       discardButton.style.display="none"; await refreshSocialAppDraftList(); setSocialAppDraftStatus("Draft discarded");
     } catch(error) { console.warn("SocialApp draft discard failed:",error); setSocialAppDraftStatus("Could not discard this draft",true); }
   });
-  refreshSocialAppDraftList()
-    .then(() => syncSocialAppDraftCloud().catch(error => {
-      console.warn("SocialApp cloud draft sync pending:", error);
-      setSocialAppDraftStatus("Local drafts ready · cloud sync will retry", false);
-    }))
-    .then(restoreSocialAppPostDraft)
-    .catch(restoreSocialAppPostDraft);
+  (async () => {
+    try {
+      await syncSocialAppDraftCloud();
+      await refreshSocialAppDraftList();
+      await restoreSocialAppPostDraft();
+    } catch(error) {
+      console.warn("SocialApp cloud draft recovery pending:", error);
+      await refreshSocialAppDraftList().catch(() => {});
+      setSocialAppDraftStatus("Cloud drafts could not be loaded. Open Drafts to retry; saved cloud copies are being kept.", true);
+      // Still restore any device-local copies if cloud access is temporarily down.
+      await restoreSocialAppPostDraft().catch(() => {});
+    }
+  })();
 }
 
 async function createPostInternal() {
