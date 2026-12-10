@@ -10612,22 +10612,44 @@ function escapeHtml(text) {
 }
 
 // ======================================
-// SOCIALAPP AUTOMATIC POST DRAFTS
-// Drafts are stored locally per account in IndexedDB. Media is kept as a Blob,
-// so unfinished image/video attachments can also be recovered after a restart.
+// SOCIALAPP MULTIPLE AUTOMATIC POST DRAFTS
+// Stored locally per account in IndexedDB, including media Blobs.
 // ======================================
 const SOCIALAPP_DRAFT_DB = "socialapp_local_drafts_v1";
-const SOCIALAPP_DRAFT_STORE = "drafts";
+const SOCIALAPP_DRAFT_STORE = "drafts"; // legacy v1 store retained for safe migration
+const SOCIALAPP_DRAFT_ITEMS = "draftItems";
 let socialAppDraftSaveTimer = null;
+let socialAppActiveDraftId = null;
+let socialAppDraftListOpen = false;
+let socialAppDraftSaveQueue = Promise.resolve();
+let socialAppDraftSaveRevision = 0;
+let socialAppDraftLifecycleHandlersInstalled = false;
 
 function openSocialAppDraftDB() {
   return new Promise((resolve, reject) => {
     if (!window.indexedDB) return reject(new Error("Local draft storage is unavailable."));
-    const request = indexedDB.open(SOCIALAPP_DRAFT_DB, 1);
+    const request = indexedDB.open(SOCIALAPP_DRAFT_DB, 2);
     request.onupgradeneeded = () => {
       const db = request.result;
+      const tx = request.transaction;
       if (!db.objectStoreNames.contains(SOCIALAPP_DRAFT_STORE)) {
         db.createObjectStore(SOCIALAPP_DRAFT_STORE, { keyPath: "userId" });
+      }
+      if (!db.objectStoreNames.contains(SOCIALAPP_DRAFT_ITEMS)) {
+        const items = db.createObjectStore(SOCIALAPP_DRAFT_ITEMS, { keyPath: "id" });
+        // Migrate the previous single-draft-per-account record without losing
+        // its text or attachment. The legacy store remains as a fallback.
+        const legacy = tx.objectStore(SOCIALAPP_DRAFT_STORE);
+        const cursorReq = legacy.openCursor();
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor) return;
+          const old = cursor.value;
+          if (old && old.userId) {
+            items.put({ ...old, id: `legacy-${String(old.userId)}`, draftId: `legacy-${String(old.userId)}`, title: "Recovered draft" });
+          }
+          cursor.continue();
+        };
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -10635,13 +10657,28 @@ function openSocialAppDraftDB() {
   });
 }
 
-async function readSocialAppDraft(userId) {
-  if (!userId) return null;
+async function listSocialAppDrafts(userId) {
+  if (!userId) return [];
   const db = await openSocialAppDraftDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(SOCIALAPP_DRAFT_STORE, "readonly");
-    const request = tx.objectStore(SOCIALAPP_DRAFT_STORE).get(String(userId));
-    request.onsuccess = () => { db.close(); resolve(request.result || null); };
+    const tx = db.transaction(SOCIALAPP_DRAFT_ITEMS, "readonly");
+    const request = tx.objectStore(SOCIALAPP_DRAFT_ITEMS).getAll();
+    request.onsuccess = () => {
+      const rows = (request.result || []).filter(d => String(d.userId) === String(userId));
+      rows.sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      db.close(); resolve(rows);
+    };
+    request.onerror = () => { db.close(); reject(request.error); };
+  });
+}
+
+async function readSocialAppDraft(userId, draftId = socialAppActiveDraftId) {
+  if (!userId || !draftId) return null;
+  const db = await openSocialAppDraftDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SOCIALAPP_DRAFT_ITEMS, "readonly");
+    const request = tx.objectStore(SOCIALAPP_DRAFT_ITEMS).get(String(draftId));
+    request.onsuccess = () => { const row=request.result; db.close(); resolve(row && String(row.userId)===String(userId) ? row : null); };
     request.onerror = () => { db.close(); reject(request.error); };
   });
 }
@@ -10649,19 +10686,23 @@ async function readSocialAppDraft(userId) {
 async function writeSocialAppDraft(draft) {
   const db = await openSocialAppDraftDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(SOCIALAPP_DRAFT_STORE, "readwrite");
-    tx.objectStore(SOCIALAPP_DRAFT_STORE).put(draft);
+    const tx = db.transaction(SOCIALAPP_DRAFT_ITEMS, "readwrite");
+    tx.objectStore(SOCIALAPP_DRAFT_ITEMS).put(draft);
     tx.oncomplete = () => { db.close(); resolve(true); };
     tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error("Could not save draft.")); };
   });
 }
 
-async function deleteSocialAppDraft(userId) {
-  if (!userId) return;
+async function deleteSocialAppDraft(userId, draftId = socialAppActiveDraftId) {
+  if (!userId || !draftId) return;
   const db = await openSocialAppDraftDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(SOCIALAPP_DRAFT_STORE, "readwrite");
-    tx.objectStore(SOCIALAPP_DRAFT_STORE).delete(String(userId));
+    const tx = db.transaction(SOCIALAPP_DRAFT_ITEMS, "readwrite");
+    const store = tx.objectStore(SOCIALAPP_DRAFT_ITEMS);
+    const getReq = store.get(String(draftId));
+    getReq.onsuccess = () => {
+      if (getReq.result && String(getReq.result.userId) === String(userId)) store.delete(String(draftId));
+    };
     tx.oncomplete = () => { db.close(); resolve(true); };
     tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error("Could not remove draft.")); };
   });
@@ -10674,121 +10715,215 @@ function setSocialAppDraftStatus(message, isError = false) {
   status.style.color = isError ? "#c0392b" : "var(--text-color, #888)";
 }
 
+function socialAppDraftLabel(draft) {
+  const firstLine = String(draft.content || "").split(/\r?\n/).map(x=>x.trim()).find(Boolean);
+  return (firstLine || draft.mediaName || "Untitled draft").slice(0, 54);
+}
+
+async function refreshSocialAppDraftList() {
+  const userId = session?.user?.id;
+  if (!userId) return;
+  const rows = await listSocialAppDrafts(userId);
+  const count = document.getElementById("postDraftCount");
+  const list = document.getElementById("postDraftList");
+  const toggle = document.getElementById("togglePostDraftsBtn");
+  if (count) count.textContent = String(rows.length);
+  if (toggle) toggle.textContent = `My drafts (${rows.length})`;
+  if (!list) return;
+  list.replaceChildren();
+  list.style.display = socialAppDraftListOpen ? "block" : "none";
+  if (!rows.length) {
+    const empty = document.createElement("p"); empty.textContent = "No saved drafts yet."; empty.style.cssText = "margin:8px 0;color:var(--text-color,#888);font-size:13px;"; list.appendChild(empty); return;
+  }
+  rows.forEach(draft => {
+    const item = document.createElement("div");
+    item.style.cssText = "display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border-color,#555);";
+    const info = document.createElement("div"); info.style.cssText = "min-width:0;flex:1;";
+    const name = document.createElement("div"); name.textContent = socialAppDraftLabel(draft); name.style.cssText = "font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-color,inherit);";
+    const meta = document.createElement("small");
+    const mediaLabel = draft.mediaBlob ? `Attachment${draft.mediaName ? `: ${draft.mediaName}` : ""}${draft.mediaSize ? ` · ${(draft.mediaSize / (1024 * 1024)).toFixed(1)} MB` : ""} · ` : "";
+    meta.textContent = `${mediaLabel}${new Date(draft.updatedAt || Date.now()).toLocaleString()}`;
+    meta.style.cssText = "display:block;color:var(--text-color,#888);overflow-wrap:anywhere;font-size:11px;";
+    info.append(name,meta);
+    const open = document.createElement("button"); open.type="button"; open.textContent="Edit"; open.dataset.draftAction="open"; open.dataset.draftId=draft.id;
+    const remove = document.createElement("button"); remove.type="button"; remove.textContent="Delete"; remove.dataset.draftAction="delete"; remove.dataset.draftId=draft.id;
+    [open,remove].forEach(b=>b.style.cssText="border:1px solid var(--border-color,#777);border-radius:8px;padding:6px 9px;background:transparent;color:var(--text-color,inherit);");
+    item.append(info,open,remove); list.appendChild(item);
+  });
+}
+
 async function saveSocialAppPostDraft() {
   const userId = session?.user?.id;
   const input = document.getElementById("postInput");
   const mediaInput = document.getElementById("mediaInput");
-  if (!userId || !input || !mediaInput) return;
+  if (!userId || !input || !mediaInput) return socialAppDraftSaveQueue;
 
-  try {
-    const previous = await readSocialAppDraft(userId).catch(() => null);
-    const selectedFile = mediaInput.files?.[0] || null;
-    const premiumChoice = document.getElementById("postVisibilityPremium");
-    const draft = {
-      userId: String(userId),
-      content: input.value || "",
-      premium: premiumChoice?.checked === true,
-      mediaBlob: selectedFile ? selectedFile.slice(0, selectedFile.size, selectedFile.type) : (previous?.mediaBlob || null),
-      mediaName: selectedFile?.name || previous?.mediaName || "",
-      mediaType: selectedFile?.type || previous?.mediaType || "",
-      mediaLastModified: selectedFile?.lastModified || previous?.mediaLastModified || Date.now(),
-      updatedAt: Date.now()
-    };
+  // Capture the editor state immediately. Serializing writes prevents a slower
+  // earlier IndexedDB write from replacing newer text or media.
+  const snapshot = {
+    userId: String(userId),
+    activeId: socialAppActiveDraftId,
+    content: input.value || "",
+    selectedFile: mediaInput.files?.[0] || null,
+    premium: document.getElementById("postVisibilityPremium")?.checked === true,
+    revision: ++socialAppDraftSaveRevision
+  };
 
-    const hasContent = !!draft.content.trim() || !!draft.mediaBlob || draft.premium;
-    if (!hasContent) {
-      if (previous) await deleteSocialAppDraft(userId);
-      setSocialAppDraftStatus("No draft yet");
-      return;
+  socialAppDraftSaveQueue = socialAppDraftSaveQueue.catch(() => {}).then(async () => {
+    try {
+      // Never let an old account's queued save run under a newly signed-in account.
+      if (String(session?.user?.id || "") !== snapshot.userId) return;
+      const previous = await readSocialAppDraft(snapshot.userId, snapshot.activeId).catch(() => null);
+      const hasContent = !!snapshot.content.trim() || !!snapshot.selectedFile || snapshot.premium;
+      if (!hasContent && !previous) {
+        if (socialAppDraftSaveRevision === snapshot.revision) setSocialAppDraftStatus("No draft selected");
+        return;
+      }
+      if (!hasContent && previous) {
+        await deleteSocialAppDraft(snapshot.userId, previous.id);
+        if (socialAppActiveDraftId === snapshot.activeId) socialAppActiveDraftId = null;
+        await refreshSocialAppDraftList();
+        if (socialAppDraftSaveRevision === snapshot.revision) setSocialAppDraftStatus("Empty draft removed");
+        return;
+      }
+
+      const id = snapshot.activeId || `draft-${snapshot.userId}-${Date.now()}-${Math.random().toString(36).slice(2,9)}`;
+      const mediaBlob = snapshot.selectedFile
+        ? snapshot.selectedFile.slice(0, snapshot.selectedFile.size, snapshot.selectedFile.type)
+        : (previous?.mediaBlob || null);
+      const draft = {
+        id, draftId: id, userId: snapshot.userId, content: snapshot.content,
+        premium: snapshot.premium,
+        mediaBlob,
+        mediaName: snapshot.selectedFile?.name || previous?.mediaName || "",
+        mediaType: snapshot.selectedFile?.type || previous?.mediaType || "",
+        mediaLastModified: snapshot.selectedFile?.lastModified || previous?.mediaLastModified || Date.now(),
+        mediaSize: mediaBlob?.size || 0,
+        updatedAt: Date.now()
+      };
+      await writeSocialAppDraft(draft);
+      if (String(session?.user?.id || "") !== snapshot.userId) return;
+      if (socialAppActiveDraftId === snapshot.activeId) socialAppActiveDraftId = id;
+      const discardButton = document.getElementById("discardPostDraftBtn");
+      if (discardButton && socialAppActiveDraftId === id) discardButton.style.display = "inline-flex";
+      if (socialAppDraftSaveRevision === snapshot.revision) setSocialAppDraftStatus("Saved on this device");
+      await refreshSocialAppDraftList();
+    } catch (error) {
+      console.warn("SocialApp draft save failed:", error);
+      const quotaError = error?.name === "QuotaExceededError" || /quota|storage full/i.test(String(error?.message || ""));
+      if (socialAppDraftSaveRevision === snapshot.revision) {
+        setSocialAppDraftStatus(quotaError
+          ? "Device storage is full — remove large files or old drafts"
+          : "Draft could not be saved. Your existing drafts were kept.", true);
+      }
+      throw error;
     }
-    await writeSocialAppDraft(draft);
-    const discardButton = document.getElementById("discardPostDraftBtn");
-    if (discardButton) discardButton.style.display = "inline-flex";
-    setSocialAppDraftStatus("Draft saved automatically");
-  } catch (error) {
-    console.warn("SocialApp draft save failed:", error);
-    setSocialAppDraftStatus("Draft could not be saved on this device", true);
-  }
+  });
+  return socialAppDraftSaveQueue;
 }
 
 function scheduleSocialAppPostDraftSave() {
   clearTimeout(socialAppDraftSaveTimer);
   setSocialAppDraftStatus("Saving draft…");
-  socialAppDraftSaveTimer = setTimeout(saveSocialAppPostDraft, 500);
+  socialAppDraftSaveTimer = setTimeout(() => { saveSocialAppPostDraft().catch(() => {}); }, 500);
+}
+
+async function loadSocialAppDraftIntoComposer(draftId) {
+  const userId=session?.user?.id;
+  const draft=await readSocialAppDraft(userId,draftId);
+  if (!draft) return;
+  socialAppActiveDraftId=draft.id;
+  const input=document.getElementById("postInput"), mediaInput=document.getElementById("mediaInput");
+  const premiumChoice=document.getElementById("postVisibilityPremium");
+  if (!input || !mediaInput) return;
+  input.value=draft.content || "";
+  mediaInput.value="";
+  if (premiumChoice) premiumChoice.checked=draft.premium===true;
+  if (draft.mediaBlob && typeof draft.mediaBlob.size === "number") {
+    try {
+      const file=new File([draft.mediaBlob],draft.mediaName||"draft-media",{type:draft.mediaType||draft.mediaBlob.type||"application/octet-stream",lastModified:draft.mediaLastModified||Date.now()});
+      const transfer=new DataTransfer(); transfer.items.add(file); mediaInput.files=transfer.files;
+    } catch(e) { /* Blob remains available to the publish path. */ }
+  }
+  const discard=document.getElementById("discardPostDraftBtn"); if(discard) discard.style.display="inline-flex";
+  setSocialAppDraftStatus("Draft opened for editing");
+  socialAppDraftListOpen=false; await refreshSocialAppDraftList();
+  input.focus();
 }
 
 async function restoreSocialAppPostDraft() {
-  const userId = session?.user?.id;
-  const input = document.getElementById("postInput");
-  const mediaInput = document.getElementById("mediaInput");
+  const userId=session?.user?.id;
+  const input=document.getElementById("postInput"), mediaInput=document.getElementById("mediaInput");
   if (!userId || !input || !mediaInput) return;
-
   try {
-    const draft = await readSocialAppDraft(userId);
-    if (!draft) {
-      const discardButton = document.getElementById("discardPostDraftBtn");
-      if (discardButton) discardButton.style.display = "none";
-      setSocialAppDraftStatus("No draft yet");
-      return;
-    }
-    const discardButton = document.getElementById("discardPostDraftBtn");
-    if (discardButton) discardButton.style.display = "inline-flex";
-    if (!input.value && draft.content) input.value = draft.content;
-    const premiumChoice = document.getElementById("postVisibilityPremium");
-    if (premiumChoice) premiumChoice.checked = draft.premium === true;
-
-    if (draft.mediaBlob) {
-      try {
-        const restoredFile = new File(
-          [draft.mediaBlob],
-          draft.mediaName || "draft-media",
-          { type: draft.mediaType || draft.mediaBlob.type || "application/octet-stream", lastModified: draft.mediaLastModified || Date.now() }
-        );
-        const transfer = new DataTransfer();
-        transfer.items.add(restoredFile);
-        mediaInput.files = transfer.files;
-        setSocialAppDraftStatus("Draft restored, including its attachment");
-      } catch (mediaRestoreError) {
-        // The saved Blob remains available to createPostInternal even if this
-        // WebView does not allow restoring a FileList into the file input.
-        setSocialAppDraftStatus("Draft restored; attachment will be included when publishing");
-      }
-    } else {
-      setSocialAppDraftStatus("Draft restored");
-    }
-  } catch (error) {
-    console.warn("SocialApp draft restore failed:", error);
-    setSocialAppDraftStatus("Could not restore the saved draft", true);
+    const rows=await listSocialAppDrafts(userId);
+    if (!rows.length) { setSocialAppDraftStatus("No saved drafts yet"); await refreshSocialAppDraftList(); return; }
+    // Restore the most recently edited draft into the composer, while keeping
+    // every other saved draft available in the drafts list.
+    await loadSocialAppDraftIntoComposer(rows[0].id);
+    setSocialAppDraftStatus(`Restored latest draft · ${rows.length} saved`);
+  } catch(error) {
+    console.warn("SocialApp draft restore failed:",error);
+    setSocialAppDraftStatus("Could not restore saved drafts",true);
   }
 }
 
 function installSocialAppDraftAutosave() {
-  const input = document.getElementById("postInput");
-  const mediaInput = document.getElementById("mediaInput");
-  const premiumChoice = document.getElementById("postVisibilityPremium");
-  const discardButton = document.getElementById("discardPostDraftBtn");
+  const input=document.getElementById("postInput"), mediaInput=document.getElementById("mediaInput");
+  const premiumChoice=document.getElementById("postVisibilityPremium"), discardButton=document.getElementById("discardPostDraftBtn");
+  const toggle=document.getElementById("togglePostDraftsBtn"), newButton=document.getElementById("newPostDraftBtn"), list=document.getElementById("postDraftList");
   if (!input || !mediaInput || input.dataset.draftAutosaveInstalled === "true") return;
+  input.dataset.draftAutosaveInstalled="true";
+  input.addEventListener("input",scheduleSocialAppPostDraftSave);
+  mediaInput.addEventListener("change",scheduleSocialAppPostDraftSave);
+  premiumChoice?.addEventListener("change",scheduleSocialAppPostDraftSave);
+  toggle?.addEventListener("click",async()=>{ socialAppDraftListOpen=!socialAppDraftListOpen; await refreshSocialAppDraftList(); });
 
-  input.dataset.draftAutosaveInstalled = "true";
-  input.addEventListener("input", scheduleSocialAppPostDraftSave);
-  mediaInput.addEventListener("change", scheduleSocialAppPostDraftSave);
-  premiumChoice?.addEventListener("change", scheduleSocialAppPostDraftSave);
-  discardButton?.addEventListener("click", async () => {
+  if (!socialAppDraftLifecycleHandlersInstalled) {
+    socialAppDraftLifecycleHandlersInstalled = true;
+    // Ask the browser for persistent site storage where supported, reducing the
+    // chance that the OS evicts locally saved drafts and attachment Blobs.
+    try { Promise.resolve(navigator.storage?.persist?.()).catch(() => {}); } catch (_) {}
+    const flushDraftBeforeLeaving = () => {
+      clearTimeout(socialAppDraftSaveTimer);
+      const currentMediaInput = document.getElementById("mediaInput");
+      if (document.getElementById("postInput")?.value?.trim() || currentMediaInput?.files?.length || socialAppActiveDraftId) {
+        saveSocialAppPostDraft().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushDraftBeforeLeaving();
+    });
+    window.addEventListener("pagehide", flushDraftBeforeLeaving);
+  }
+  newButton?.addEventListener("click",async()=>{
     clearTimeout(socialAppDraftSaveTimer);
-    input.value = "";
-    mediaInput.value = "";
-    if (premiumChoice) premiumChoice.checked = false;
-    try {
-      await deleteSocialAppDraft(session?.user?.id);
-      discardButton.style.display = "none";
-      setSocialAppDraftStatus("Draft discarded");
-    } catch (error) {
-      console.warn("SocialApp draft discard failed:", error);
-      setSocialAppDraftStatus("Could not discard the saved draft", true);
+    await saveSocialAppPostDraft();
+    socialAppActiveDraftId=null; input.value=""; mediaInput.value=""; if(premiumChoice) premiumChoice.checked=false;
+    if(discardButton) discardButton.style.display="none";
+    setSocialAppDraftStatus("New draft — start writing");
+    input.focus();
+  });
+  list?.addEventListener("click",async(event)=>{
+    const button=event.target.closest("button[data-draft-action]"); if(!button) return;
+    const id=button.dataset.draftId, action=button.dataset.draftAction, userId=session?.user?.id;
+    if(action==="open") { clearTimeout(socialAppDraftSaveTimer); await saveSocialAppPostDraft(); await loadSocialAppDraftIntoComposer(id); return; }
+    if(action==="delete") {
+      if(!confirm("Delete this saved draft?")) return;
+      await deleteSocialAppDraft(userId,id);
+      if(String(socialAppActiveDraftId)===String(id)) { socialAppActiveDraftId=null; input.value=""; mediaInput.value=""; if(premiumChoice) premiumChoice.checked=false; if(discardButton) discardButton.style.display="none"; }
+      await refreshSocialAppDraftList(); setSocialAppDraftStatus("Draft deleted");
     }
   });
-
-  restoreSocialAppPostDraft();
+  discardButton?.addEventListener("click",async()=>{
+    clearTimeout(socialAppDraftSaveTimer);
+    try {
+      await deleteSocialAppDraft(session?.user?.id,socialAppActiveDraftId);
+      socialAppActiveDraftId=null; input.value=""; mediaInput.value=""; if(premiumChoice) premiumChoice.checked=false;
+      discardButton.style.display="none"; await refreshSocialAppDraftList(); setSocialAppDraftStatus("Draft discarded");
+    } catch(error) { console.warn("SocialApp draft discard failed:",error); setSocialAppDraftStatus("Could not discard this draft",true); }
+  });
+  refreshSocialAppDraftList().then(restoreSocialAppPostDraft).catch(restoreSocialAppPostDraft);
 }
 
 async function createPostInternal() {
@@ -10879,7 +11014,7 @@ async function createPostInternal() {
   let file = mediaInput.files?.[0] || null;
   if (!file) {
     try {
-      const savedDraft = await readSocialAppDraft(session.user.id);
+      const savedDraft = await readSocialAppDraft(session.user.id, socialAppActiveDraftId);
       if (savedDraft?.mediaBlob) {
         file = new File(
           [savedDraft.mediaBlob],
@@ -11095,9 +11230,11 @@ if (error) {
   input.value = "";
   mediaInput.value = "";
   try {
-    await deleteSocialAppDraft(session.user.id);
+    await deleteSocialAppDraft(session.user.id, socialAppActiveDraftId);
+    socialAppActiveDraftId = null;
     const discardButton = document.getElementById("discardPostDraftBtn");
     if (discardButton) discardButton.style.display = "none";
+    await refreshSocialAppDraftList();
     setSocialAppDraftStatus("Post published — draft cleared");
   } catch (draftCleanupError) {
     console.warn("Published post draft cleanup failed:", draftCleanupError);
@@ -44244,10 +44381,15 @@ if (
             <input type="file" id="mediaInput" accept="image/*,video/*" />
             <button id="postBtn">Post</button>
           </div>
-          <div class="post-draft-controls" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:7px;">
+          <div class="post-draft-controls" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:7px;">
             <small id="postDraftStatus" aria-live="polite" style="color:var(--text-color,#888);">Drafts save automatically on this device</small>
-            <button id="discardPostDraftBtn" type="button" style="display:none;border:1px solid var(--border-color,#777);border-radius:8px;padding:6px 9px;background:transparent;color:var(--text-color,inherit);">Discard draft</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="togglePostDraftsBtn" type="button" style="border:1px solid var(--border-color,#777);border-radius:8px;padding:6px 9px;background:transparent;color:var(--text-color,inherit);">My drafts (0)</button>
+              <button id="newPostDraftBtn" type="button" style="border:1px solid var(--border-color,#777);border-radius:8px;padding:6px 9px;background:transparent;color:var(--text-color,inherit);">New draft</button>
+              <button id="discardPostDraftBtn" type="button" style="display:none;border:1px solid var(--border-color,#777);border-radius:8px;padding:6px 9px;background:transparent;color:var(--text-color,inherit);">Discard draft</button>
+            </div>
           </div>
+          <div id="postDraftList" style="display:none;margin-top:8px;padding:8px 10px;border:1px solid var(--border-color,#555);border-radius:10px;background:var(--card-background,var(--background-color,transparent));"></div>
           <label id="postAudienceHint" style="display:block;margin-top:8px;font-size:13px;line-height:1.45;color:var(--text-color,#ddd)">New posts follow your saved account visibility.</label>
           <div id="postVisibilityChoices" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
             <span id="postAccountVisibilityBadge" style="display:inline-flex;align-items:center;gap:7px;padding:9px 12px;border:1px solid #444;border-radius:10px;background:#151515;font-weight:700;">
