@@ -39951,24 +39951,34 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
       const currentId=await getCurrentSessionId(); const rows=Array.isArray(data)?data:[];
       status.textContent=rows.length?`${rows.length} active session${rows.length===1?"":"s"}`:"No active sessions were returned.";
       const describeDevice = ua => {
+        const value=String(ua||"");
         let device="Unknown device";
-        if(/Android/i.test(ua)){
-          const model=(ua.match(/Android[^;)]*[;)]\s*([^;)]+?)(?:\s+Build\/|\))/i)||[])[1];
-          device=model && !/wv|K|Linux/i.test(model) ? model.trim() : "Android device";
-          if(/;\s*wv\)/i.test(ua)) device += " (SocialApp/WebView)";
-        } else if(/iPhone/i.test(ua)) device="iPhone";
-        else if(/iPad/i.test(ua)) device="iPad";
-        else if(/Windows NT/i.test(ua)) device="Windows PC";
-        else if(/Macintosh|Mac OS/i.test(ua)) device="Mac";
-        else if(/CrOS/i.test(ua)) device="Chromebook";
-        else if(/Linux/i.test(ua)) device="Linux computer";
+        if(/Android/i.test(value)){
+          // Android user-agent model tokens normally follow the Android version
+          // and a semicolon. Reject one-character/privacy-reduced tokens such
+          // as "K" rather than presenting them as a real device model.
+          const match=value.match(/Android\s+[^;)]*;\s*([^;()]+?)(?:\s+Build\/[^;)]*)?(?:;[^)]*)?\)/i);
+          let model=match?.[1]?.trim()||"";
+          model=model.replace(/\s+Build\/.*$/i,"").trim();
+          const generic=/^(?:wv|k|linux|android|mobile|unknown|generic|[a-z])$/i;
+          const usable=model && !generic.test(model) && model.length>=2 && !/^(?:arm|x86|x64)$/i.test(model);
+          device=usable?model:"Android device";
+          if(/;\s*wv\)/i.test(value)) device += " (SocialApp/WebView)";
+        } else if(/iPhone/i.test(value)) device="iPhone";
+        else if(/iPad/i.test(value)) device="iPad";
+        else if(/Windows NT/i.test(value)) device="Windows PC";
+        else if(/Macintosh|Mac OS/i.test(value)) device="Mac";
+        else if(/CrOS/i.test(value)) device="Chromebook";
+        else if(/Linux/i.test(value)) device="Linux computer";
         let browser="Browser details unavailable";
-        if(/Edg\//i.test(ua)) browser="Microsoft Edge";
-        else if(/SamsungBrowser\//i.test(ua)) browser="Samsung Internet";
-        else if(/OPR\//i.test(ua)) browser="Opera";
-        else if(/Chrome\//i.test(ua)) browser="Chrome";
-        else if(/Firefox\//i.test(ua)) browser="Firefox";
-        else if(/Safari\//i.test(ua)&&!/Chrome\//i.test(ua)) browser="Safari";
+        if(/Edg\//i.test(value)) browser="Microsoft Edge";
+        else if(/SamsungBrowser\//i.test(value)) browser="Samsung Internet";
+        else if(/OPR\//i.test(value)) browser="Opera";
+        else if(/Firefox\//i.test(value)) browser="Firefox";
+        else if(/CriOS\//i.test(value)) browser="Chrome";
+        else if(/FxiOS\//i.test(value)) browser="Firefox";
+        else if(/Chrome\//i.test(value)) browser="Chrome";
+        else if(/Safari\//i.test(value)&&!/Chrome\//i.test(value)) browser="Safari";
         return {device,browser};
       };
       const geoCache = new Map();
