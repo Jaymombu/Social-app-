@@ -40354,6 +40354,11 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
         if(verifiedMfaFactorId){
           mfaStatus.textContent="Authenticator app is enabled. A code is required at sign-in.";
           mfaEnable.style.display="none";mfaSetup.style.display="none";mfaDisable.style.display="inline-block";
+        } else if (pendingMfaFactorId) {
+          // Enrollment creates an unverified factor. Keep its QR code and
+          // manual key visible while the factor list refreshes.
+          mfaStatus.textContent="Authenticator setup is in progress. Verify the code to finish enabling it.";
+          mfaEnable.style.display="none";mfaSetup.style.display="block";mfaDisable.style.display="none";
         } else {
           mfaStatus.textContent="Authenticator app is not enabled.";
           mfaEnable.style.display="inline-block";mfaSetup.style.display="none";mfaDisable.style.display="none";
@@ -40372,7 +40377,8 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
         if(error) throw error;
         pendingMfaFactorId=data.id;
         const qr=screen.querySelector("#accountSecurityMfaQr");
-        if(data.qr_code){qr.src=data.qr_code;qr.style.display="block";}else{qr.style.display="none";}
+        const qrCode=data.totp?.qr_code||"";
+        if(qrCode){qr.src=qrCode.startsWith("data:")?qrCode:"data:image/svg+xml;utf-8,"+encodeURIComponent(qrCode);qr.style.display="block";}else{qr.removeAttribute("src");qr.style.display="none";}
         screen.querySelector("#accountSecurityMfaSecret").textContent=data.totp?.secret||"Secret unavailable. Please restart setup.";
         pendingMfaChallengeId="";
         mfaSetup.style.display="block";mfaEnable.style.display="none";
