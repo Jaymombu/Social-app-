@@ -7387,10 +7387,15 @@ async function registerAndroidPushToken() {
 }
 
 async function initAuth() {
+  // The initial session lookup owns the first app build. Supabase may emit
+  // INITIAL_SESSION/SIGNED_IN while this lookup is still in flight; mark that
+  // bootstrap window so the auth listener does not build the Home feed twice.
+  window.__socialAppInitialAuthBootstrap = true;
   const { data, error } = await supabase.auth.getSession();
 
   if (error) {
     console.log("Session error:", error);
+    window.__socialAppInitialAuthBootstrap = false;
     return;
   }
 
@@ -7399,7 +7404,10 @@ async function initAuth() {
 
   if (currentUser) {
     const restricted = await window.checkAccountRestriction(currentUser.id);
-    if (restricted !== false) return;
+    if (restricted !== false) {
+      window.__socialAppInitialAuthBootstrap = false;
+      return;
+    }
 
     await supabase
       .from("profiles")
@@ -7457,6 +7465,7 @@ async function initAuth() {
   } catch (startupError) {
     console.error("SocialApp startup failed:", startupError);
   } finally {
+    window.__socialAppInitialAuthBootstrap = false;
     document.documentElement.classList.remove("socialapp-restoring");
     window.__navigationRestorePending = false;
   }
@@ -7721,6 +7730,34 @@ window.__socialAppStopAuthenticatedWork = async function () {
   try { document.querySelectorAll('.modal,.screen,.page-screen,[data-account-screen="true"]').forEach(el => { if (el.id !== 'socialAppSignedOutScreen' && el.id !== 'topBar') el.remove(); }); } catch (_) {}
 };
 
+// Record a new-device login outside Supabase's auth callback lock.
+window.__socialAppRecordLoginAlert = function(authSession) {
+  const accessToken = authSession?.access_token;
+  const userId = authSession?.user?.id;
+  if (!accessToken || !userId || typeof supabase === "undefined") return;
+
+  // Supabase auth callbacks must not start another Supabase request inline.
+  // Deferring to a new task avoids holding the auth lock during the request.
+  window.setTimeout(async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "record-login-alert",
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: {}
+        }
+      );
+      if (error) {
+        console.warn("SocialApp login alert could not be recorded:", error.message || error);
+      } else {
+        console.log("SocialApp login alert check completed.", data);
+      }
+    } catch (error) {
+      console.warn("SocialApp login alert request failed:", error);
+    }
+  }, 0);
+};
+
 // 🔁 keep session always updated
 supabase.auth.onAuthStateChange(async (event, newSession) => {
   
@@ -7736,6 +7773,12 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
 
   session = newSession;
   currentUser = newSession?.user || null;
+
+  // Only a genuine sign-in creates a login-alert check. INITIAL_SESSION and
+  // token refreshes are deliberately excluded to avoid false alerts.
+  if (event === "SIGNED_IN" && newSession?.user) {
+    window.__socialAppRecordLoginAlert?.(newSession);
+  }
 
   if (event === "SIGNED_OUT") {
     // A logout is a navigation boundary: never carry the previous account's
@@ -7811,6 +7854,15 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
     // must remain mounted exactly as they are.
     if (sameActiveUser) {
       console.log("♻️ SAME SESSION RESUMED → NO APP REBUILD");
+      return;
+    }
+
+    // On a fresh document, initAuth() performs the single authoritative
+    // startup build. Ignore the overlapping initial SIGNED_IN event here;
+    // subsequent genuine account switches still follow the normal rebuild.
+    if (window.__socialAppInitialAuthBootstrap === true &&
+        window.__appStarted !== true) {
+      console.log("⏳ INITIAL AUTH BOOTSTRAP → DEFER TO initAuth()");
       return;
     }
 
@@ -11024,6 +11076,8 @@ let socialAppDraftSaveQueue = Promise.resolve();
 let socialAppDraftSaveRevision = 0;
 let socialAppDraftLifecycleHandlersInstalled = false;
 let socialAppDraftCloudSyncQueue = Promise.resolve();
+let socialAppDraftRestorePromise = null;
+let socialAppDraftRestoreUserId = null;
 let socialAppDraftUndoTimer = null;
 
 function openSocialAppDraftDB() {
@@ -11127,6 +11181,9 @@ async function deleteSocialAppDraft(userId, draftId = socialAppActiveDraftId, re
 
 async function undoDeleteSocialAppDraft(userId) {
   if (!userId) return false;
+  // Let any already-running tombstone sync finish before removing the tombstone.
+  // The subsequent sync will then re-upload the restored local copy if needed.
+  await socialAppDraftCloudSyncQueue.catch(() => {});
   const db = await openSocialAppDraftDB();
   const restored = await new Promise((resolve, reject) => {
     const tx = db.transaction(["draftTrash", "draftTombstones", SOCIALAPP_DRAFT_ITEMS], "readwrite");
@@ -11231,23 +11288,31 @@ async function syncSocialAppDraftCloudNow() {
     return String(check.data?.user?.id || "") === userId;
   };
 
-  // Process pending deletions first so offline deletes cannot be resurrected.
+  // Process only still-pending, explicitly requested deletions. Keep a soft-delete
+  // marker in Supabase instead of physically removing the recovery record.
   const tombstones = await listSocialAppDraftTombstones(userId);
   for (const tomb of tombstones) {
-    const existing = await supabase.from("post_drafts").select("media_path").eq("user_id", userId).eq("draft_id", tomb.draftId).maybeSingle();
+    if (!(await isSameAuthenticatedUser())) return;
+    const stillPending = (await listSocialAppDraftTombstones(userId))
+      .some(item => String(item.draftId) === String(tomb.draftId));
+    if (!stillPending) continue;
+    const existing = await supabase.from("post_drafts").select("media_path")
+      .eq("user_id", userId).eq("draft_id", tomb.draftId).maybeSingle();
     if (existing.error) throw existing.error;
-    const { error } = await supabase.from("post_drafts").delete().eq("user_id", userId).eq("draft_id", tomb.draftId);
+    const { error } = await supabase.from("post_drafts").update({ deleted: true, updated_at: new Date().toISOString() })
+      .eq("user_id", userId).eq("draft_id", tomb.draftId);
     if (error) throw error;
     if (existing.data?.media_path) {
       const removeResult = await supabase.storage.from("draft-media").remove([existing.data.media_path]);
       if (removeResult.error && !/not found|does not exist/i.test(removeResult.error.message || "")) throw removeResult.error;
     }
+    // Clear only after the cloud deletion marker and attachment cleanup succeed.
     await removeSocialAppDraftTombstone(userId, tomb.draftId);
   }
 
   const cloud = await supabase.from("post_drafts")
-    .select("user_id,draft_id,content,premium,media_path,media_name,media_type,media_last_modified,media_size,updated_at")
-    .eq("user_id", userId).order("updated_at", { ascending: false });
+    .select("user_id,draft_id,content,premium,media_path,media_name,media_type,media_last_modified,media_size,updated_at,deleted")
+    .eq("user_id", userId).eq("deleted", false).order("updated_at", { ascending: false });
   if (cloud.error) throw cloud.error;
   const cloudById = new Map((cloud.data || []).map(row => [String(row.draft_id), row]));
 
@@ -11308,7 +11373,8 @@ async function syncSocialAppDraftCloudNow() {
       premium: draft.premium === true, media_path: mediaPath,
       media_name: draft.mediaName || null, media_type: draft.mediaType || null,
       media_last_modified: draft.mediaLastModified || null, media_size: draft.mediaSize || 0,
-      updated_at: new Date(draft.updatedAt || Date.now()).toISOString()
+      updated_at: new Date(draft.updatedAt || Date.now()).toISOString(),
+      deleted: false
     };
     const saved = await supabase.from("post_drafts").upsert(payload, { onConflict: "user_id,draft_id" });
     if (saved.error) throw saved.error;
@@ -11741,10 +11807,12 @@ async function saveSocialAppPostDraft() {
         return;
       }
       if (!hasContent && previous) {
-        await deleteSocialAppDraft(snapshot.userId, previous.id);
-        if (socialAppActiveDraftId === snapshot.activeId) socialAppActiveDraftId = null;
-        await refreshSocialAppDraftList();
-        if (socialAppDraftSaveRevision === snapshot.revision) setSocialAppDraftStatus("Empty draft removed");
+        // An empty editor can be a transient state during account changes,
+        // composer rebuilds, or draft restoration. Autosave must never delete
+        // a saved draft; deletion is allowed only through explicit Discard/Delete.
+        if (socialAppDraftSaveRevision === snapshot.revision) {
+          setSocialAppDraftStatus("Saved draft kept · use Discard to remove it");
+        }
         return;
       }
 
@@ -11821,10 +11889,20 @@ function scheduleSocialAppPostDraftSave() {
   socialAppDraftSaveTimer = setTimeout(() => { saveSocialAppPostDraft().catch(() => {}); }, 500);
 }
 
-async function loadSocialAppDraftIntoComposer(draftId, keepDraftListOpen = false) {
-  const userId=session?.user?.id;
+async function loadSocialAppDraftIntoComposer(draftId, keepDraftListOpen = false, expectedUserId = null) {
+  const authResult = await supabase.auth.getUser();
+  if (authResult.error) throw authResult.error;
+  const userId = String(authResult.data?.user?.id || "");
+  if (!userId || (expectedUserId && String(expectedUserId) !== userId)) return;
   const draft=await readSocialAppDraft(userId,draftId);
   if (!draft) return;
+  const verifyResult = await supabase.auth.getUser();
+  if (verifyResult.error) throw verifyResult.error;
+  if (String(verifyResult.data?.user?.id || "") !== userId) return;
+  const sessionResult = await supabase.auth.getSession();
+  if (sessionResult.error) throw sessionResult.error;
+  session = sessionResult.data.session;
+  currentUser = session?.user || null;
   socialAppActiveDraftId=draft.id;
   const input=document.getElementById("postInput"), mediaInput=document.getElementById("mediaInput");
   const premiumChoice=document.getElementById("postVisibilityPremium");
@@ -11848,19 +11926,51 @@ async function loadSocialAppDraftIntoComposer(draftId, keepDraftListOpen = false
 }
 
 async function restoreSocialAppPostDraft() {
-  const userId=session?.user?.id;
+  if (!supabase) return;
+  const sessionResult = await supabase.auth.getSession();
+  if (sessionResult.error) throw sessionResult.error;
+  const authSession = sessionResult.data?.session;
+  const userId = String(authSession?.user?.id || "");
   const input=document.getElementById("postInput"), mediaInput=document.getElementById("mediaInput");
   if (!userId || !input || !mediaInput) return;
+
+  // A single restore operation per account prevents the initial app installer
+  // and fresh-login handler from racing each other and hydrating stale state.
+  if (socialAppDraftRestorePromise && socialAppDraftRestoreUserId === userId) {
+    return socialAppDraftRestorePromise;
+  }
+  socialAppDraftRestoreUserId = userId;
+  socialAppDraftRestorePromise = (async () => {
+    try {
+      session = authSession;
+      currentUser = authSession.user;
+      // Merge the account's local and cloud copies before selecting a draft.
+      await syncSocialAppDraftCloud();
+      const verify = await supabase.auth.getUser();
+      if (verify.error) throw verify.error;
+      if (String(verify.data?.user?.id || "") !== userId) return;
+      const rows=await listSocialAppDrafts(userId);
+      if (!rows.length) {
+        setSocialAppDraftStatus("No saved drafts yet");
+        await refreshSocialAppDraftList();
+        return;
+      }
+      rows.sort((a,b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+      await loadSocialAppDraftIntoComposer(rows[0].id, false, userId);
+      setSocialAppDraftStatus(`Restored latest draft · ${rows.length} saved`);
+    } catch(error) {
+      console.warn("SocialApp draft restore failed:",error);
+      setSocialAppDraftStatus("Could not restore saved drafts. Your saved copies are being kept; tap Drafts to retry.",true);
+      throw error;
+    }
+  })();
   try {
-    const rows=await listSocialAppDrafts(userId);
-    if (!rows.length) { setSocialAppDraftStatus("No saved drafts yet"); await refreshSocialAppDraftList(); return; }
-    // Restore the most recently edited draft into the composer, while keeping
-    // every other saved draft available in the drafts list.
-    await loadSocialAppDraftIntoComposer(rows[0].id);
-    setSocialAppDraftStatus(`Restored latest draft · ${rows.length} saved`);
-  } catch(error) {
-    console.warn("SocialApp draft restore failed:",error);
-    setSocialAppDraftStatus("Could not restore saved drafts",true);
+    return await socialAppDraftRestorePromise;
+  } finally {
+    if (socialAppDraftRestoreUserId === userId) {
+      socialAppDraftRestorePromise = null;
+      socialAppDraftRestoreUserId = null;
+    }
   }
 }
 
@@ -12670,7 +12780,7 @@ const isOwner =
     mediaHTML = `
       <video
         src="${escapeHtml(post.file_url)}"
-        preload="auto"
+        preload="none"
         controls
         playsinline
         muted
@@ -12720,6 +12830,9 @@ const isOwner =
       <span class="avatar-wrap" data-user-id="${escapeHtml(String(post.user_id || ''))}" data-online="${window.presenceIsOnline ? (window.presenceIsOnline(profile) ? 'true' : 'false') : (post.online === true || profile.online === true ? 'true' : 'false')}" style="width:50px;height:50px;">
         <img
     class="avatar"
+    loading="lazy"
+    decoding="async"
+    fetchpriority="low"
     src="${escapeHtml(avatarSrc)}"
     onclick='openMedia(
       ${JSON.stringify(avatarSrc)},
@@ -45341,6 +45454,22 @@ if (topBar && !topBar.__socialAppAuthGateInstalled) {
     event.stopPropagation();
     event.stopImmediatePropagation();
 
+    // Home is intentionally a two-step control:
+    // first tap returns to the top of the existing feed; a second tap
+    // within the double-tap window performs a full document restart.
+    // Reloading preserves the Supabase persisted session and saved drafts.
+    if (button.id === "homeBtn") {
+      const now = Date.now();
+      const previousTap = Number(window.__socialAppLastHomeTapAt || 0);
+      window.__socialAppLastHomeTapAt = now;
+      if (previousTap && now - previousTap <= 700) {
+        window.__socialAppLastHomeTapAt = 0;
+        console.log("🏠 HOME DOUBLE-TAP → FULL APP RESTART");
+        window.location.reload();
+        return;
+      }
+    }
+
     if (window.__socialAppLogoutInProgress || window.__socialAppLogoutRequestInProgress) {
       window.__socialAppSetTopbarAuthState(false);
       return;
@@ -53460,6 +53589,16 @@ window.openNotification = async function(id) {
     hideScreen("notificationsScreen");
   }
 
+  // NEW-DEVICE LOGIN ALERT: take the user directly to Account Security.
+  if (String(data.type || "").trim() === "security_login") {
+    if (typeof window.openAccountSecuritySettings === "function") {
+      await window.openAccountSecuritySettings(true);
+    } else {
+      alert("Review your signed-in devices in Profile → Settings → Security → Account Security.");
+    }
+    return;
+  }
+
   // PREMIUM EXPIRY: route directly to the Premium renewal/payment screen.
   // Preserve Notifications as the return destination so closing checkout does
   // not expose Home underneath or leave the feed in a stale scroll state.
@@ -59838,24 +59977,8 @@ window.updateDefaultNavigation?.(window.appNavigation?.current?.screen || "app")
 
 window.goHome = async function (explicitClick = false) {
 
-  // Two-step Home-button behavior:
-  // First explicit tap refreshes the Home feed using the existing logic.
-  // A second explicit tap within 4 seconds performs a full page reload.
-  // Internal navigation calls (goHome(false)) never count as Home-button taps.
-  if (explicitClick === true) {
-    const now = Date.now();
-    const previousTap = Number(window.__socialAppLastHomeTapAt || 0);
-    const tapWindowMs = 4000;
-    if (previousTap && now - previousTap <= tapWindowMs) {
-      window.__socialAppLastHomeTapAt = 0;
-      console.log("🏠 HOME TAPPED TWICE → FULL APP RELOAD");
-      // Full document reload reinitializes app data and UI while Supabase auth
-      // and user preferences remain available through their existing storage.
-      window.location.reload();
-      return;
-    }
-    window.__socialAppLastHomeTapAt = now;
-  }
+  // Home taps refresh the feed in-app; never force a full document reload.
+  // This avoids a second homepage load and preserves cached media/data.
 
   console.log(
     "🏠 GO HOME:",
@@ -60075,11 +60198,30 @@ if (explicitClick === true) {
   app.style.opacity = "1";
   app.style.pointerEvents = "auto";
 
+  // Move to the top on the first tap without waiting for the network.
+  // The feed refresh below may take longer on mobile data.
+  requestAnimationFrame(() => {
+    if (typeof window.bindHomePostsScrollTracker === "function") {
+      window.bindHomePostsScrollTracker();
+    }
+    const homePosts = document.getElementById("posts");
+    if (homePosts) homePosts.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  });
+
   // Reload newest posts
   try {
 
-    await window.loadPosts();
+    // Preserve every deliberate Home tap, including a quick double-tap.
+    // Queue explicit refreshes instead of silently merging the second tap
+    // into the first in-flight request.
+    const previousHomeRefresh = window.__socialAppHomeRefreshPromise || Promise.resolve();
+    const thisHomeRefresh = previousHomeRefresh
+      .catch(() => {})
+      .then(() => window.loadPosts(true));
+    window.__socialAppHomeRefreshPromise = thisHomeRefresh;
 
+    await thisHomeRefresh;
     console.log("✅ HOME FEED REFRESHED");
 
   } catch (error) {
@@ -60089,6 +60231,11 @@ if (explicitClick === true) {
       error
     );
 
+  } finally {
+    // Do not clear a newer refresh that was queued by a later tap.
+    if (window.__socialAppHomeRefreshPromise === thisHomeRefresh) {
+      window.__socialAppHomeRefreshPromise = null;
+    }
   }
 
   // Jump to newest post immediately
