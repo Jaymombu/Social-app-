@@ -7500,6 +7500,92 @@ function safeStart() {
   return window.__appStartPromise;
 
 }
+// =====================================================
+// REAL-TIME REMOTE SESSION REVOCATION
+// =====================================================
+// A security event is broadcast to every active client for this account.
+// Each client compares the event's preserved session id with its own JWT and
+// immediately clears its local session/UI when it is not the retained device.
+window.__socialAppSecurityChannel = window.__socialAppSecurityChannel || null;
+window.__socialAppSecurityUserId = window.__socialAppSecurityUserId || null;
+window.__socialAppSecurityRevoking = false;
+window.__socialAppGetJwtSessionId = async function () {
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    if (error || !data?.session?.access_token) return '';
+    const part = data.session.access_token.split('.')[1];
+    const normalized = part.replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(decodeURIComponent(escape(atob(normalized))));
+    return String(payload.session_id || '');
+  } catch (_) { return ''; }
+};
+window.__socialAppApplyRemoteSignOut = async function (reason) {
+  if (window.__socialAppSecurityRevoking) return;
+  window.__socialAppSecurityRevoking = true;
+  try {
+    console.warn('SocialApp session revoked remotely:', reason || 'Other-device sign-out');
+    // Local scope clears this device immediately without changing other sessions.
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
+    if (error) console.error('Local sign-out after remote revocation:', error);
+  } finally {
+    window.__socialAppSecurityRevoking = false;
+  }
+};
+window.__socialAppStartSecurityRealtime = async function (userId) {
+  if (!userId) return;
+  if (window.__socialAppSecurityUserId === userId && window.__socialAppSecurityChannel) return;
+  if (window.__socialAppSecurityChannel) {
+    try { await supabase.removeChannel(window.__socialAppSecurityChannel); } catch (_) {}
+  }
+  window.__socialAppSecurityUserId = userId;
+  const channel = supabase.channel('socialapp-security-' + userId)
+    .on('postgres_changes', {
+      event: 'INSERT', schema: 'public', table: 'account_security_events',
+      filter: 'user_id=eq.' + userId
+    }, async payload => {
+      const event = payload?.new;
+      if (!event || String(event.user_id) !== String(userId)) return;
+      const localSessionId = await window.__socialAppGetJwtSessionId();
+      if (!localSessionId || localSessionId !== String(event.keep_session_id || '')) {
+        await window.__socialAppApplyRemoteSignOut('Another device signed out all other sessions');
+      }
+    })
+    .subscribe(status => {
+      if (status === 'SUBSCRIBED') console.log('SocialApp security realtime connected');
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') console.warn('Security realtime reconnect pending:', status);
+    });
+  window.__socialAppSecurityChannel = channel;
+};
+window.__socialAppCheckSecurityOnResume = async function () {
+  const userId = window.__socialAppSecurityUserId;
+  if (!userId || document.visibilityState === 'hidden') return;
+  try {
+    const { data: authData, error: authError } = await supabase.auth.getSession();
+    if (authError || !authData?.session?.user?.id || authData.session.user.id !== userId) return;
+    const localSessionId = await window.__socialAppGetJwtSessionId();
+    if (!localSessionId) return;
+    const [{ data: sessionRows, error: sessionError }, { data, error }] = await Promise.all([
+      supabase.rpc('get_my_active_sessions'),
+      supabase.from('account_security_events').select('keep_session_id,created_at')
+        .eq('user_id', userId).order('created_at', { ascending: false }).limit(1)
+    ]);
+    if (sessionError) throw sessionError;
+    if (error) throw error;
+    const localRow = (Array.isArray(sessionRows) ? sessionRows : []).find(row => String(row.session_id) === localSessionId);
+    const latest = Array.isArray(data) ? data[0] : null;
+    // Only apply revocations created after this particular session began;
+    // an older security event must never sign out a newly created login.
+    if (latest && localRow && new Date(latest.created_at).getTime() > new Date(localRow.created_at).getTime()
+        && String(latest.keep_session_id) !== localSessionId) {
+      await window.__socialAppApplyRemoteSignOut('This session was revoked while the app was inactive');
+    }
+  } catch (e) { console.warn('Security resume check deferred:', e); }
+};
+window.addEventListener('focus', () => window.__socialAppCheckSecurityOnResume?.());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') window.__socialAppCheckSecurityOnResume?.();
+});
+
 // 🔁 keep session always updated
 supabase.auth.onAuthStateChange(async (event, newSession) => {
   
@@ -7521,6 +7607,7 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
   }
 
   if (currentUser) {
+    window.__socialAppStartSecurityRealtime?.(currentUser.id);
     console.log("SIGNED IN:", currentUser.id);
     window.__schedulePrivacySettingsPrefetch?.(currentUser.id);
     window.loadUserAppAppearance?.(currentUser.id);
@@ -39703,7 +39790,7 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
       list.innerHTML=rows.map(row=>{const current=String(row.session_id)===currentId;const ua=String(row.user_agent||"");let device="Unknown device";if(/Android/i.test(ua))device="Android device";else if(/iPhone|iPad/i.test(ua))device="Apple mobile device";else if(/Windows/i.test(ua))device="Windows computer";else if(/Macintosh|Mac OS/i.test(ua))device="Mac computer";else if(/Linux/i.test(ua))device="Linux computer";let browser="Browser details unavailable";if(/Edg\//i.test(ua))browser="Microsoft Edge";else if(/Chrome\//i.test(ua))browser="Chrome";else if(/Firefox\//i.test(ua))browser="Firefox";else if(/Safari\//i.test(ua)&&!/Chrome\//i.test(ua))browser="Safari";const date=row.refreshed_at||row.updated_at||row.created_at;const when=date?new Date(date).toLocaleString():"Activity time unavailable";return `<div style="padding:14px;margin:10px 0;background:#111;border:1px solid ${current?"#8a2be2":"#292929"};border-radius:12px"><div style="display:flex;justify-content:space-between;gap:10px;align-items:center"><strong>${escapeHtml(device)}</strong>${current?'<span style="font-size:11px;color:#c9a5ff;font-weight:700">THIS DEVICE</span>':""}</div><div style="font-size:13px;color:#bbb;margin-top:6px">${escapeHtml(browser)} · ${escapeHtml(when)}</div><div style="font-size:12px;color:#888;margin-top:5px">IP: ${escapeHtml(row.ip_address||"Unavailable")}</div></div>`;}).join("");
     };
     screen.querySelector("#accountSecurityRefresh")?.addEventListener("click",load);
-    screen.querySelector("#accountSecuritySignOutOthers")?.addEventListener("click",async e=>{const btn=e.currentTarget;if(!confirm("Sign out all other devices? This device will remain signed in."))return;btn.disabled=true;btn.textContent="Signing out…";try{const {error}=await supabase.auth.signOut({scope:"others"});if(error)throw error;status.textContent="Other sessions have been signed out.";await load();btn.textContent="Other devices signed out";}catch(err){console.error("Other-session sign-out failed:",err);alert(err.message||"Could not sign out other devices.");btn.disabled=false;btn.textContent="Sign out all other devices";}});
+    screen.querySelector("#accountSecuritySignOutOthers")?.addEventListener("click",async e=>{const btn=e.currentTarget;if(!confirm("Sign out all other devices now? Their SocialApp sessions will be closed as soon as their app receives the security update."))return;btn.disabled=true;btn.textContent="Signing out…";try{const {data,error}=await supabase.rpc("revoke_my_other_sessions");if(error)throw error;status.textContent=`Other sessions revoked. ${Number(data)||0} session(s) removed.`;await load();btn.textContent="Other devices signed out";}catch(err){console.error("Other-session sign-out failed:",err);alert(err.message||"Could not sign out other devices.");btn.disabled=false;btn.textContent="Sign out all other devices";}});
     await load();
     return true;
 };
