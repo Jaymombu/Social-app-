@@ -40283,7 +40283,7 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
     document.body.style.overflow="hidden";
     if (typeof window.hideTopBar === "function") window.hideTopBar();
     if (typeof window.navigateToScreen === "function") window.navigateToScreen(screenId,{userId:uid,returnScreen:"profileSettingsScreen"},addHistory);
-    screen.innerHTML = `<div style="min-height:100%;padding-bottom:30px;background:#000;color:#fff;font-family:Arial,sans-serif;box-sizing:border-box"><div style="height:58px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #222;position:sticky;top:0;background:#000;z-index:2"><button id="accountSecurityBack" style="width:42px;height:42px;border:0;border-radius:50%;background:#151515;color:#fff;font-size:24px">←</button><div style="flex:1;text-align:center;font-size:19px;font-weight:700;margin-right:42px">Account Security</div></div><div style="padding:18px 14px"><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:16px">Review active sign-in sessions, including detected device names and approximate IP-based locations. To estimate a city or region, each session IP is looked up by an external geolocation service. Locations may be imprecise, especially on mobile networks or VPNs.</div><section style="padding:15px;margin:0 0 20px;background:#101010;border:1px solid #292929;border-radius:13px"><div style="font-size:16px;font-weight:800;margin-bottom:7px">Two-factor authentication</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:12px">Add an authenticator app as a second sign-in step. Once enabled, SocialApp will require a current six-digit code before opening your account.</div><div id="accountSecurityMfaStatus" style="font-size:13px;color:#bbb;margin-bottom:12px">Checking authenticator status…</div><button id="accountSecurityMfaEnable" type="button" style="padding:11px 14px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Set up authenticator</button><button id="accountSecurityMfaClean" type="button" style="display:none;margin:10px 0 0 8px;padding:11px 14px;border:1px solid #7f3030;border-radius:9px;background:#211010;color:#ffb4ab;font-weight:800">Remove incomplete setup</button><div id="accountSecurityMfaSetup" style="display:none;margin-top:14px"><div style="font-size:13px;color:#ddd;line-height:1.5;margin-bottom:10px">Scan this QR code with your authenticator app. If you cannot scan it, enter the setup key manually.</div><img id="accountSecurityMfaQr" alt="Authenticator setup QR code" style="display:none;width:190px;height:190px;max-width:100%;background:#fff;padding:8px;border-radius:8px;object-fit:contain"><div style="font-size:12px;color:#aaa;margin:12px 0 5px">Manual setup key</div><code id="accountSecurityMfaSecret" tabindex="0" style="display:block;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;padding:10px;background:#080808;border:1px solid #333;border-radius:8px;color:#e6d7ff;font-size:13px"></code><button id="accountSecurityMfaCopy" type="button" style="width:100%;margin-top:8px;padding:11px;border:1px solid #6d42a5;border-radius:9px;background:#21142f;color:#ead8ff;font-weight:800">Copy setup key</button><label for="accountSecurityMfaCode" style="display:block;font-size:13px;color:#ccc;margin:14px 0 7px">Enter the six-digit code from your authenticator app</label><input id="accountSecurityMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="width:100%;box-sizing:border-box;padding:13px;border:1px solid #444;border-radius:9px;background:#080808;color:#fff;font-size:18px;letter-spacing:5px"><button id="accountSecurityMfaVerify" type="button" style="width:100%;margin-top:10px;padding:12px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Verify and enable 2FA</button></div><button id="accountSecurityMfaDisable" type="button" style="display:none;margin-top:10px;padding:10px 13px;border:1px solid #7f3030;border-radius:9px;background:#211010;color:#ffb4ab;font-weight:700">Turn off 2FA</button><div id="accountSecurityMfaMessage" role="status" style="font-size:12px;color:#aaa;margin-top:10px"></div></section><div id="accountSecuritySessionStatus" style="padding:12px;color:#aaa">Loading active sessions…</div><div id="accountSecuritySessionList"></div><button id="accountSecurityRefresh" style="margin-top:14px;padding:12px 15px;border:1px solid #444;border-radius:10px;background:#151515;color:#fff;font-weight:700">Refresh sessions</button><div style="height:1px;background:#292929;margin:22px 0"></div><div style="font-size:16px;font-weight:700;margin-bottom:8px">Sign out other devices</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:14px">This revokes your other active sessions. This device stays signed in. Other devices may need to sign in again.</div><button id="accountSecuritySignOutOthers" style="width:100%;padding:13px;border:0;border-radius:10px;background:#b42318;color:#fff;font-weight:800">Sign out all other devices</button><div style="font-size:12px;color:#888;line-height:1.5;margin-top:12px">You can also sign out a single device using the Sign out button on its session card.</div></div></div>`;
+    screen.innerHTML = `<div style="min-height:100%;padding-bottom:30px;background:#000;color:#fff;font-family:Arial,sans-serif;box-sizing:border-box"><div style="height:58px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #222;position:sticky;top:0;background:#000;z-index:2"><button id="accountSecurityBack" style="width:42px;height:42px;border:0;border-radius:50%;background:#151515;color:#fff;font-size:24px">←</button><div style="flex:1;text-align:center;font-size:19px;font-weight:700;margin-right:42px">Account Security</div></div><div style="padding:18px 14px"><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:16px">Review active sign-in sessions, including detected device names and approximate IP-based locations. To estimate a city or region, each session IP is looked up by an external geolocation service. Locations may be imprecise, especially on mobile networks or VPNs.</div><section style="padding:15px;margin:0 0 20px;background:#101010;border:1px solid #292929;border-radius:13px"><div style="font-size:16px;font-weight:800;margin-bottom:7px">Two-factor authentication</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:12px">Add an authenticator app as a second sign-in step. Once enabled, SocialApp will require a current six-digit code before opening your account.</div><div id="accountSecurityMfaStatus" style="font-size:13px;color:#bbb;margin-bottom:12px">Checking authenticator status…</div><button id="accountSecurityMfaEnable" type="button" style="padding:11px 14px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Set up authenticator</button><div id="accountSecurityMfaSetup" style="display:none;margin-top:14px"><div style="font-size:13px;color:#ddd;line-height:1.5;margin-bottom:10px">Scan this QR code with your authenticator app. If you cannot scan it, enter the setup key manually.</div><img id="accountSecurityMfaQr" alt="Authenticator setup QR code" style="display:none;width:190px;height:190px;max-width:100%;background:#fff;padding:8px;border-radius:8px;object-fit:contain"><div style="font-size:12px;color:#aaa;margin:12px 0 5px">Manual setup key</div><code id="accountSecurityMfaSecret" tabindex="0" style="display:block;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;padding:10px;background:#080808;border:1px solid #333;border-radius:8px;color:#e6d7ff;font-size:13px"></code><button id="accountSecurityMfaCopy" type="button" style="width:100%;margin-top:8px;padding:11px;border:1px solid #6d42a5;border-radius:9px;background:#21142f;color:#ead8ff;font-weight:800">Copy setup key</button><label for="accountSecurityMfaCode" style="display:block;font-size:13px;color:#ccc;margin:14px 0 7px">Enter the six-digit code from your authenticator app</label><input id="accountSecurityMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="width:100%;box-sizing:border-box;padding:13px;border:1px solid #444;border-radius:9px;background:#080808;color:#fff;font-size:18px;letter-spacing:5px"><button id="accountSecurityMfaVerify" type="button" style="width:100%;margin-top:10px;padding:12px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Verify and enable 2FA</button></div><button id="accountSecurityMfaDisable" type="button" style="display:none;margin-top:10px;padding:10px 13px;border:1px solid #7f3030;border-radius:9px;background:#211010;color:#ffb4ab;font-weight:700">Turn off 2FA</button><button id="accountSecurityMfaCleanup" type="button" style="display:none;margin-top:10px;padding:10px 13px;border:1px solid #8a6a35;border-radius:9px;background:#211b10;color:#ffe0a3;font-weight:700">Remove incomplete setup</button><div id="accountSecurityMfaMessage" role="status" style="font-size:12px;color:#aaa;margin-top:10px"></div></section><div id="accountSecuritySessionStatus" style="padding:12px;color:#aaa">Loading active sessions…</div><div id="accountSecuritySessionList"></div><button id="accountSecurityRefresh" style="margin-top:14px;padding:12px 15px;border:1px solid #444;border-radius:10px;background:#151515;color:#fff;font-weight:700">Refresh sessions</button><div style="height:1px;background:#292929;margin:22px 0"></div><div style="font-size:16px;font-weight:700;margin-bottom:8px">Sign out other devices</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:14px">This revokes your other active sessions. This device stays signed in. Other devices may need to sign in again.</div><button id="accountSecuritySignOutOthers" style="width:100%;padding:13px;border:0;border-radius:10px;background:#b42318;color:#fff;font-weight:800">Sign out all other devices</button><div style="font-size:12px;color:#888;line-height:1.5;margin-top:12px">You can also sign out a single device using the Sign out button on its session card.</div></div></div>`;
     const back = () => { screen.style.display = "none"; document.body.style.overflow = ""; window.openProfileSettings(false); };
     screen.querySelector("#accountSecurityBack")?.addEventListener("click",back);
 
@@ -40291,7 +40291,7 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
     const mfaStatus = screen.querySelector("#accountSecurityMfaStatus");
     const mfaEnable = screen.querySelector("#accountSecurityMfaEnable");
     const mfaDisable = screen.querySelector("#accountSecurityMfaDisable");
-    const mfaClean = screen.querySelector("#accountSecurityMfaClean");
+    const mfaCleanup = screen.querySelector("#accountSecurityMfaCleanup");
     const mfaSetup = screen.querySelector("#accountSecurityMfaSetup");
     const mfaMessage = screen.querySelector("#accountSecurityMfaMessage");
     let pendingMfaFactorId = "";
@@ -40302,11 +40302,11 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
       try {
         const {data,error}=await supabase.auth.mfa.listFactors();
         if(error) throw error;
-        const allFactors=data?.totp||[];
-        const factors=allFactors.filter(f=>f.status==="verified");
-        const incompleteFactors=allFactors.filter(f=>f.status!=="verified");
+        const allTotp=data?.totp||[];
+        const factors=allTotp.filter(f=>f.status==="verified");
+        const incomplete=allTotp.filter(f=>f.status!=="verified" && f.friendly_name==="SocialApp authenticator");
         verifiedMfaFactorId=factors[0]?.id||"";
-        mfaClean.style.display=(!verifiedMfaFactorId&&incompleteFactors.length)?"inline-block":"none";
+        mfaCleanup.style.display=incomplete.length?"inline-block":"none";
         if(verifiedMfaFactorId){
           mfaStatus.textContent="Authenticator app is enabled. A code is required at sign-in.";
           mfaEnable.style.display="none";mfaSetup.style.display="none";mfaDisable.style.display="inline-block";
@@ -40316,26 +40316,6 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
         }
       } catch(error){mfaStatus.textContent="Could not check 2FA status. Please try again.";mfaMessage.textContent=error.message||String(error);}
     };
-    mfaClean.addEventListener("click",async()=>{
-      if(!confirm("Remove the incomplete SocialApp authenticator setup? This only removes unverified setup entries and will not remove an enabled authenticator."))return;
-      mfaClean.disabled=true;mfaClean.textContent="Removing…";mfaMessage.textContent="";
-      try{
-        const {data,error}=await supabase.auth.mfa.listFactors();
-        if(error) throw error;
-        const incomplete=(data?.totp||[]).filter(f=>f.status!=="verified");
-        if(!incomplete.length){mfaMessage.textContent="No incomplete authenticator setup was found.";}
-        for(const factor of incomplete){
-          const removed=await supabase.auth.mfa.unenroll({factorId:factor.id});
-          if(removed.error) throw removed.error;
-        }
-        pendingMfaFactorId="";pendingMfaChallengeId="";
-        await supabase.auth.refreshSession();
-        mfaSetup.style.display="none";
-        mfaMessage.textContent=incomplete.length?"Incomplete authenticator setup removed. You can now set it up again.":"No incomplete setup needed removal.";
-        await loadMfaStatus();
-      }catch(error){mfaMessage.textContent=error.message||"Could not remove the incomplete setup.";}
-      finally{mfaClean.disabled=false;mfaClean.textContent="Remove incomplete setup";}
-    });
     mfaEnable.addEventListener("click",async()=>{
       mfaEnable.disabled=true;mfaEnable.textContent="Preparing setup…";mfaMessage.textContent="";
       try{
@@ -40394,6 +40374,25 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
       }catch(error){
         mfaMessage.textContent="Could not copy automatically. Tap and hold the setup key to select it.";
       }
+    });
+
+    mfaCleanup.addEventListener("click",async()=>{
+      if(!confirm("Remove the unfinished SocialApp authenticator setup(s) from this account? This removes only unverified SocialApp TOTP factors."))return;
+      mfaCleanup.disabled=true;mfaCleanup.textContent="Removing…";mfaMessage.textContent="";
+      try{
+        const listed=await supabase.auth.mfa.listFactors();
+        if(listed.error) throw listed.error;
+        const incomplete=(listed.data?.totp||[]).filter(f=>f.status!=="verified" && f.friendly_name==="SocialApp authenticator");
+        for(const factor of incomplete){
+          const removed=await supabase.auth.mfa.unenroll({factorId:factor.id});
+          if(removed.error) throw removed.error;
+        }
+        pendingMfaFactorId="";pendingMfaChallengeId="";
+        mfaSetup.style.display="none";
+        mfaMessage.textContent=incomplete.length?`Removed ${incomplete.length} incomplete SocialApp setup(s). You can now start again.`:"No incomplete SocialApp setup was found.";
+        await loadMfaStatus();
+      }catch(error){mfaMessage.textContent=error.message||"Could not remove the incomplete setup. Please try again.";}
+      finally{mfaCleanup.disabled=false;mfaCleanup.textContent="Remove incomplete setup";}
     });
 
     mfaDisable.addEventListener("click",async()=>{
