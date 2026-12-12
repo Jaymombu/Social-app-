@@ -7738,6 +7738,26 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
   currentUser = newSession?.user || null;
 
   if (event === "SIGNED_OUT") {
+    // A logout is a navigation boundary: never carry the previous account's
+    // open Profile (or any other screen) into the next authenticated account.
+    try {
+      if (window.appNavigation) {
+        window.appNavigation.stack = [];
+        window.appNavigation.current = { screen: "app", data: {}, scrollY: 0, timestamp: Date.now() };
+      }
+      sessionStorage.setItem("appNavigationState", JSON.stringify({ screen: "app", data: {}, scrollY: 0, timestamp: Date.now() }));
+      window.__homeProfileScrollSnapshot = null;
+      window.homeWasExplicitlyClicked = false;
+      window.homeScrollY = 0;
+      window.homeScrollPosition = 0;
+      window.currentProfile = null;
+      window.viewedProfile = null;
+      window.activeProfileId = null;
+      window.activeChatUser = null;
+      window.currentChatUser = null;
+    } catch (navigationResetError) {
+      console.warn("Could not reset navigation on sign-out:", navigationResetError);
+    }
     // IMPORTANT: Supabase auth callbacks must not await other Supabase work.
     // Waiting for removeChannel() here can deadlock signOut() itself.
     try {
@@ -7808,6 +7828,36 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
       session = freshSessionData.session;
       currentUser = freshSessionData.session.user;
 
+      // Every fresh login starts at the Home/feed root, even if the previous
+      // account logged out while Profile or another screen was open.
+      // Keep the navigation reset outside startApp() so its renderer is untouched.
+      try {
+        if (window.appNavigation) {
+          window.appNavigation.stack = [];
+          window.appNavigation.current = { screen: "app", data: {}, scrollY: 0, timestamp: Date.now() };
+        }
+        sessionStorage.setItem("appNavigationState", JSON.stringify({ screen: "app", data: {}, scrollY: 0, timestamp: Date.now() }));
+        window.__homeProfileScrollSnapshot = null;
+        window.homeWasExplicitlyClicked = false;
+        window.homeScrollY = 0;
+        window.homeScrollPosition = 0;
+        window.currentProfile = null;
+        window.viewedProfile = null;
+        window.activeProfileId = null;
+        window.activeChatUser = null;
+        window.currentChatUser = null;
+        ["profileScreen", "chatScreen", "inboxScreen", "notificationsScreen", "searchScreen", "storyViewer", "commentsScreen", "mediaViewer"].forEach(id => {
+          const screen = document.getElementById(id);
+          if (screen) { screen.style.display = "none"; screen.setAttribute("aria-hidden", "true"); }
+        });
+        const appRoot = document.getElementById("app");
+        if (appRoot) { appRoot.style.display = "block"; appRoot.style.visibility = "visible"; appRoot.style.opacity = "1"; }
+        try { history.replaceState({ appScreen: "app", data: {}, scrollY: 0 }, "", "#app"); } catch (_) {}
+        window.scrollTo(0, 0);
+      } catch (navigationResetError) {
+        console.warn("Could not reset navigation on fresh login:", navigationResetError);
+      }
+
       // Never reuse a feed that was built before authentication.
       window.feedCache = { explore: null, following: null };
       window.postsState = [];
@@ -7817,6 +7867,79 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
       window.__authAppRefreshInProgress = true;
 
       await startApp();
+
+      // attachEvents() may be guarded to run once per document. Reinstall the
+      // current composer controls explicitly after every fresh authenticated build.
+      installSocialAppDraftAutosave();
+
+      // Rebind draft state to the newly authenticated account. The composer is
+      // recreated by startApp(), so explicitly reload this account's local +
+      // cloud drafts after the new DOM exists. Never carry the previous
+      // account's active draft ID into this session.
+      try {
+        clearTimeout(socialAppDraftSaveTimer);
+        await socialAppDraftSaveQueue.catch(() => {});
+        socialAppActiveDraftId = null;
+        socialAppDraftSaveRevision++;
+        const draftInputAfterLogin = document.getElementById("postInput");
+        const draftMediaAfterLogin = document.getElementById("mediaInput");
+        if (draftInputAfterLogin) draftInputAfterLogin.value = "";
+        if (draftMediaAfterLogin) draftMediaAfterLogin.value = "";
+        const draftDiscardAfterLogin = document.getElementById("discardPostDraftBtn");
+        if (draftDiscardAfterLogin) draftDiscardAfterLogin.style.display = "none";
+        await syncSocialAppDraftCloud();
+        await refreshSocialAppDraftList();
+        await restoreSocialAppPostDraft();
+      } catch (draftRestoreError) {
+        console.warn("Could not restore drafts for the newly logged-in account:", draftRestoreError);
+        setSocialAppDraftStatus("Cloud drafts could not be loaded. Open Drafts to retry; saved copies are being kept.", true);
+        await refreshSocialAppDraftList().catch(() => {});
+        await restoreSocialAppPostDraft().catch(() => {});
+      }
+
+      // A previous Profile/modal screen can leave the document scroll-locked.
+      // Restore normal page interaction after the new Home has been rendered.
+      try {
+        const htmlEl = document.documentElement;
+        const bodyEl = document.body;
+        [htmlEl, bodyEl].forEach(el => {
+          if (!el) return;
+          el.style.removeProperty("overflow");
+          el.style.removeProperty("overflow-y");
+          el.style.removeProperty("position");
+          el.style.removeProperty("touch-action");
+          el.style.removeProperty("pointer-events");
+          el.style.removeProperty("height");
+          el.style.removeProperty("max-height");
+        });
+        bodyEl?.classList.remove("modal-open", "no-scroll", "scroll-locked", "profile-open", "screen-open");
+        const appRootAfterLogin = document.getElementById("app");
+        if (appRootAfterLogin) {
+          appRootAfterLogin.style.removeProperty("pointer-events");
+          appRootAfterLogin.style.removeProperty("touch-action");
+          appRootAfterLogin.style.removeProperty("overflow");
+          appRootAfterLogin.style.setProperty("pointer-events", "auto", "important");
+          appRootAfterLogin.style.setProperty("touch-action", "pan-y", "important");
+        }
+        document.querySelectorAll("#profileScreen, #chatScreen, #inboxScreen, #notificationsScreen, #searchScreen, #commentsScreen, #mediaViewer").forEach(el => {
+          el.style.setProperty("display", "none", "important");
+          el.style.setProperty("pointer-events", "none", "important");
+        });
+        document.querySelectorAll("#storyViewer.active").forEach(el => el.classList.remove("active"));
+      } catch (interactionResetError) {
+        console.warn("Could not restore page interaction after login:", interactionResetError);
+      }
+
+      // Remove the full-screen signed-out cover only after the authenticated
+      // app has rebuilt successfully. Otherwise the stale card remains visible
+      // above Home even though the user has signed in.
+      const staleSignedOutScreen = document.getElementById("socialAppSignedOutScreen");
+      if (staleSignedOutScreen) {
+        staleSignedOutScreen.hidden = true;
+        staleSignedOutScreen.setAttribute("aria-hidden", "true");
+        staleSignedOutScreen.style.setProperty("display", "none", "important");
+        staleSignedOutScreen.remove();
+      }
 
       // Reconnect the composer after the authenticated Home has been rebuilt.
       // The DOM node from the signed-out shell may have been removed, so bind
@@ -11745,12 +11868,24 @@ function installSocialAppDraftAutosave() {
   const input=document.getElementById("postInput"), mediaInput=document.getElementById("mediaInput");
   const premiumChoice=document.getElementById("postVisibilityPremium"), discardButton=document.getElementById("discardPostDraftBtn");
   const toggle=document.getElementById("togglePostDraftsBtn"), newButton=document.getElementById("newPostDraftBtn"), list=document.getElementById("postDraftList");
-  if (!input || !mediaInput || input.dataset.draftAutosaveInstalled === "true") return;
-  input.dataset.draftAutosaveInstalled="true";
-  input.addEventListener("input",scheduleSocialAppPostDraftSave);
-  mediaInput.addEventListener("change",scheduleSocialAppPostDraftSave);
-  premiumChoice?.addEventListener("change",scheduleSocialAppPostDraftSave);
-  toggle?.addEventListener("click",async()=>{
+  if (!input || !mediaInput) return;
+  // Reinstall controls after an account switch even if the composer node itself
+  // survived. Each current DOM element gets its own one-time listener marker.
+  if (input.dataset.draftAutosaveInstalled !== "true") {
+    input.dataset.draftAutosaveInstalled="true";
+    input.addEventListener("input",scheduleSocialAppPostDraftSave);
+  }
+  if (mediaInput.dataset.draftAutosaveInstalled !== "true") {
+    mediaInput.dataset.draftAutosaveInstalled="true";
+    mediaInput.addEventListener("change",scheduleSocialAppPostDraftSave);
+  }
+  if (premiumChoice && premiumChoice.dataset.draftAutosaveInstalled !== "true") {
+    premiumChoice.dataset.draftAutosaveInstalled="true";
+    premiumChoice.addEventListener("change",scheduleSocialAppPostDraftSave);
+  }
+  if (toggle && toggle.dataset.draftControlsInstalled !== "true") {
+    toggle.dataset.draftControlsInstalled="true";
+    toggle.addEventListener("click",async()=>{
     socialAppDraftListOpen=!socialAppDraftListOpen;
     if (socialAppDraftListOpen) {
       setSocialAppDraftStatus("Checking cloud drafts…");
@@ -11761,7 +11896,8 @@ function installSocialAppDraftAutosave() {
       }
     }
     await refreshSocialAppDraftList();
-  });
+    });
+  }
 
   if (!socialAppDraftLifecycleHandlersInstalled) {
     socialAppDraftLifecycleHandlersInstalled = true;
@@ -11781,18 +11917,38 @@ function installSocialAppDraftAutosave() {
     window.addEventListener("pagehide", flushDraftBeforeLeaving);
     window.addEventListener("online", () => syncSocialAppDraftCloud().catch(() => {}));
   }
-  newButton?.addEventListener("click",async()=>{
+  if (newButton && newButton.dataset.draftControlsInstalled !== "true") {
+    newButton.dataset.draftControlsInstalled="true";
+    newButton.addEventListener("click",async()=>{
     clearTimeout(socialAppDraftSaveTimer);
-    await saveSocialAppPostDraft();
-    socialAppActiveDraftId=null; input.value=""; mediaInput.value=""; if(premiumChoice) premiumChoice.checked=false;
-    if(discardButton) discardButton.style.display="none";
+    // A save/refresh failure must never prevent the user from starting a new
+    // draft. The existing draft remains in IndexedDB and cloud sync can retry.
+    try { await saveSocialAppPostDraft(); }
+    catch(error) { console.warn("Could not flush the previous draft before starting a new one:", error); }
+    socialAppActiveDraftId=null;
+    input.value="";
+    mediaInput.value="";
+    if(premiumChoice) premiumChoice.checked=false;
+    if(discardButton) { discardButton.hidden=true; discardButton.style.display="none"; }
     setSocialAppDraftStatus("New draft — start writing");
     input.focus();
-  });
-  list?.addEventListener("click",async(event)=>{
+    });
+  }
+  if (list && list.dataset.draftControlsInstalled !== "true") {
+    list.dataset.draftControlsInstalled="true";
+    list.addEventListener("click",async(event)=>{
     const button=event.target.closest("button[data-draft-action]"); if(!button) return;
     const id=button.dataset.draftId, action=button.dataset.draftAction, userId=session?.user?.id;
-    if(action==="open") { clearTimeout(socialAppDraftSaveTimer); await saveSocialAppPostDraft(); await loadSocialAppDraftIntoComposer(id); return; }
+    if(action==="open") {
+      clearTimeout(socialAppDraftSaveTimer);
+      // Save the draft being edited, but do not block opening the selected
+      // saved draft if the previous save or cloud refresh temporarily fails.
+      try { await saveSocialAppPostDraft(); }
+      catch(error) { console.warn("Previous draft save failed while opening another draft:", error); }
+      try { await loadSocialAppDraftIntoComposer(id); }
+      catch(error) { console.warn("Could not open selected draft:", error); setSocialAppDraftStatus("Could not open this draft. Please try again.", true); }
+      return;
+    }
     if(action==="remove-media") {
       if(!confirm("Remove the attachment from this draft? The draft text will be kept.")) return;
       const draft = await readSocialAppDraft(userId,id);
@@ -11815,8 +11971,11 @@ function installSocialAppDraftAutosave() {
       clearTimeout(socialAppDraftUndoTimer);
       socialAppDraftUndoTimer = setTimeout(() => { if (undoButton) undoButton.style.display = "none"; }, 30000);
     }
-  });
-  discardButton?.addEventListener("click",async()=>{
+    });
+  }
+  if (discardButton && discardButton.dataset.draftControlsInstalled !== "true") {
+    discardButton.dataset.draftControlsInstalled="true";
+    discardButton.addEventListener("click",async()=>{
     clearTimeout(socialAppDraftSaveTimer);
     try {
       await saveSocialAppPostDraft();
@@ -11828,7 +11987,8 @@ function installSocialAppDraftAutosave() {
       clearTimeout(socialAppDraftUndoTimer);
       socialAppDraftUndoTimer = setTimeout(() => { if (undoButton) undoButton.style.display = "none"; }, 30000);
     } catch(error) { console.warn("SocialApp draft discard failed:",error); setSocialAppDraftStatus("Could not discard this draft",true); }
-  });
+    });
+  }
   (async () => {
     try {
       await syncSocialAppDraftCloud();
