@@ -7489,24 +7489,77 @@ let activeTab = "explore";
 window.feedCache = window.feedCache || { explore: null, following: null };
 let storyPausedByUI = false;
 
+window.__socialAppRequireMfa = async function() {
+  if (!session?.user?.id) return true;
+  if (window.__socialAppMfaVerifiedForSession === true &&
+      String(window.__socialAppMfaVerifiedUserId || "") === String(session.user.id)) return true;
+  if (window.__socialAppMfaGatePromise) return window.__socialAppMfaGatePromise;
+  window.__socialAppMfaGatePromise = (async () => {
+    const {data:factorData,error:factorError}=await supabase.auth.mfa.listFactors();
+    if(factorError) throw factorError;
+    const factors=(factorData?.totp||[]).filter(f=>f.status==="verified");
+    if(!factors.length){window.__socialAppMfaVerifiedForSession=true;window.__socialAppMfaVerifiedUserId=session.user.id;return true;}
+    const assurance=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if(assurance.error) throw assurance.error;
+    if(assurance.data?.currentLevel==="aal2") {window.__socialAppMfaVerifiedForSession=true;window.__socialAppMfaVerifiedUserId=session.user.id;return true;}
+
+    let overlay=document.getElementById("socialAppMfaLoginGate");
+    if(!overlay){overlay=document.createElement("div");overlay.id="socialAppMfaLoginGate";document.body.appendChild(overlay);}
+    Object.assign(overlay.style,{position:"fixed",inset:"0",zIndex:"2147483647",display:"flex",alignItems:"center",justifyContent:"center",padding:"22px",background:"#000",color:"#fff",fontFamily:"Arial,sans-serif",boxSizing:"border-box"});
+    const factor=factors[0];
+    overlay.innerHTML='<div style="width:100%;max-width:380px;padding:22px;background:#111;border:1px solid #333;border-radius:16px;box-sizing:border-box"><div style="font-size:22px;font-weight:800;margin-bottom:9px">Verify it’s you</div><div style="font-size:14px;color:#bbb;line-height:1.6;margin-bottom:18px">Enter the six-digit code from your authenticator app to continue to SocialApp.</div><input id="socialAppMfaLoginCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="width:100%;box-sizing:border-box;padding:14px;border:1px solid #444;border-radius:9px;background:#080808;color:#fff;font-size:20px;letter-spacing:6px;text-align:center"><div id="socialAppMfaLoginError" style="min-height:20px;margin-top:10px;color:#ff9b91;font-size:13px"></div><button id="socialAppMfaLoginVerify" type="button" style="width:100%;padding:13px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Verify and continue</button></div>';
+    const challenge=await supabase.auth.mfa.challenge({factorId:factor.id});
+    if(challenge.error) throw challenge.error;
+    await new Promise((resolve,reject)=>{
+      const input=overlay.querySelector("#socialAppMfaLoginCode");
+      const button=overlay.querySelector("#socialAppMfaLoginVerify");
+      const errorEl=overlay.querySelector("#socialAppMfaLoginError");
+      button.addEventListener("click",async()=>{
+        const code=String(input.value||"").replace(/\D/g,"");
+        if(!/^\d{6}$/.test(code)){errorEl.textContent="Enter a valid six-digit code.";return;}
+        button.disabled=true;button.textContent="Verifying…";errorEl.textContent="";
+        try{
+          const result=await supabase.auth.mfa.verify({factorId:factor.id,challengeId:challenge.data.id,code});
+          if(result.error) throw result.error;
+          window.__socialAppMfaVerifiedForSession=true;
+          window.__socialAppMfaVerifiedUserId=session.user.id;
+          overlay.remove();resolve(true);
+        }catch(error){errorEl.textContent=error.message||"Incorrect code. Try again.";button.disabled=false;button.textContent="Verify and continue";input.value="";input.focus();}
+      });
+      input.addEventListener("keydown",e=>{if(e.key==="Enter")button.click();});
+      input.focus();
+    });
+    return true;
+  })().catch(error=>{
+    console.error("SocialApp MFA gate failed:",error);
+    let overlay=document.getElementById("socialAppMfaLoginGate");
+    if(!overlay){overlay=document.createElement("div");overlay.id="socialAppMfaLoginGate";document.body.appendChild(overlay);}
+    Object.assign(overlay.style,{position:"fixed",inset:"0",zIndex:"2147483647",display:"flex",alignItems:"center",justifyContent:"center",padding:"22px",background:"#000",color:"#fff",fontFamily:"Arial,sans-serif"});
+    overlay.innerHTML='<div style="max-width:360px;padding:22px;background:#111;border:1px solid #333;border-radius:14px"><div style="font-size:20px;font-weight:800">Security check unavailable</div><p style="color:#bbb;line-height:1.5">SocialApp could not verify your two-factor status. Your account remains locked until the check succeeds.</p><button id="socialAppMfaRetry" style="padding:12px 16px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Try again</button></div>';
+    overlay.querySelector("#socialAppMfaRetry").addEventListener("click",()=>{window.__socialAppMfaGatePromise=null;window.__socialAppRequireMfa().then(()=>safeStart()).catch(()=>{});});
+    return false;
+  }).finally(()=>{if(window.__socialAppMfaVerifiedForSession!==true)window.__socialAppMfaGatePromise=null;});
+  return window.__socialAppMfaGatePromise;
+};
+
 function safeStart() {
 
   if (window.__appStarted) {
     return window.__appStartPromise || Promise.resolve();
   }
 
-  window.__appStarted = true;
-
-  // Keep the exact startApp() implementation untouched, but expose its
-  // completion promise so startup restoration can wait before revealing the
-  // page.
-  window.__appStartComplete = false;
-  window.__appStartPromise = Promise.resolve().then(() => startApp()).then(result => {
-    window.__appStartComplete = true;
-    return result;
-  });
-
-  return window.__appStartPromise;
+  if (window.__socialAppStartAfterMfa) return window.__socialAppStartAfterMfa;
+  window.__socialAppStartAfterMfa = Promise.resolve(window.__socialAppRequireMfa()).then(allowed=>{
+    if(!allowed) return false;
+    window.__appStarted = true;
+    window.__appStartComplete = false;
+    window.__appStartPromise = Promise.resolve().then(() => startApp()).then(result => {
+      window.__appStartComplete = true;
+      return result;
+    });
+    return window.__appStartPromise;
+  }).finally(()=>{window.__socialAppStartAfterMfa=null;});
+  return window.__socialAppStartAfterMfa;
 
 }
 // =====================================================
@@ -7759,7 +7812,7 @@ window.__socialAppRecordLoginAlert = function(authSession) {
 };
 
 // 🔁 keep session always updated
-supabase.auth.onAuthStateChange(async (event, newSession) => {
+async function __socialAppHandleAuthStateChange(event, newSession) {
   
   console.log("🔥 AUTH CALLBACK START:", event);
   
@@ -7774,6 +7827,13 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
   session = newSession;
   currentUser = newSession?.user || null;
 
+  // Run the MFA check outside Supabase's auth callback lock. The public
+  // listener below defers this handler to a new task before any Auth API call.
+  if (event === "SIGNED_IN" && newSession?.user) {
+    const mfaAllowed = await window.__socialAppRequireMfa();
+    if (!mfaAllowed) return;
+  }
+
   // Only a genuine sign-in creates a login-alert check. INITIAL_SESSION and
   // token refreshes are deliberately excluded to avoid false alerts.
   if (event === "SIGNED_IN" && newSession?.user) {
@@ -7781,6 +7841,10 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
   }
 
   if (event === "SIGNED_OUT") {
+    window.__socialAppMfaVerifiedForSession = false;
+    window.__socialAppMfaVerifiedUserId = null;
+    window.__socialAppMfaGatePromise = null;
+    window.__socialAppStartAfterMfa = null;
     // A logout is a navigation boundary: never carry the previous account's
     // open Profile (or any other screen) into the next authenticated account.
     try {
@@ -8037,6 +8101,17 @@ supabase.auth.onAuthStateChange(async (event, newSession) => {
   }
 
   safeStart();
+}
+
+// Never await Supabase Auth calls inside onAuthStateChange itself. Defer the
+// full handler so MFA challenge/verification and the existing session refresh
+// work run after the Auth callback lock has been released.
+supabase.auth.onAuthStateChange((event, newSession) => {
+  window.setTimeout(() => {
+    __socialAppHandleAuthStateChange(event, newSession).catch(error => {
+      console.error("SocialApp auth event handler failed:", error);
+    });
+  }, 0);
 });
 
 window.__socialAppConfirmLogout = function () {
@@ -40208,9 +40283,86 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
     document.body.style.overflow="hidden";
     if (typeof window.hideTopBar === "function") window.hideTopBar();
     if (typeof window.navigateToScreen === "function") window.navigateToScreen(screenId,{userId:uid,returnScreen:"profileSettingsScreen"},addHistory);
-    screen.innerHTML = `<div style="min-height:100%;padding-bottom:30px;background:#000;color:#fff;font-family:Arial,sans-serif;box-sizing:border-box"><div style="height:58px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #222;position:sticky;top:0;background:#000;z-index:2"><button id="accountSecurityBack" style="width:42px;height:42px;border:0;border-radius:50%;background:#151515;color:#fff;font-size:24px">←</button><div style="flex:1;text-align:center;font-size:19px;font-weight:700;margin-right:42px">Account Security</div></div><div style="padding:18px 14px"><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:16px">Review active sign-in sessions, including detected device names and approximate IP-based locations. To estimate a city or region, each session IP is looked up by an external geolocation service. Locations may be imprecise, especially on mobile networks or VPNs.</div><div id="accountSecuritySessionStatus" style="padding:12px;color:#aaa">Loading active sessions…</div><div id="accountSecuritySessionList"></div><button id="accountSecurityRefresh" style="margin-top:14px;padding:12px 15px;border:1px solid #444;border-radius:10px;background:#151515;color:#fff;font-weight:700">Refresh sessions</button><div style="height:1px;background:#292929;margin:22px 0"></div><div style="font-size:16px;font-weight:700;margin-bottom:8px">Sign out other devices</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:14px">This revokes your other active sessions. This device stays signed in. Other devices may need to sign in again.</div><button id="accountSecuritySignOutOthers" style="width:100%;padding:13px;border:0;border-radius:10px;background:#b42318;color:#fff;font-weight:800">Sign out all other devices</button><div style="font-size:12px;color:#888;line-height:1.5;margin-top:12px">You can also sign out a single device using the Sign out button on its session card.</div></div></div>`;
+    screen.innerHTML = `<div style="min-height:100%;padding-bottom:30px;background:#000;color:#fff;font-family:Arial,sans-serif;box-sizing:border-box"><div style="height:58px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #222;position:sticky;top:0;background:#000;z-index:2"><button id="accountSecurityBack" style="width:42px;height:42px;border:0;border-radius:50%;background:#151515;color:#fff;font-size:24px">←</button><div style="flex:1;text-align:center;font-size:19px;font-weight:700;margin-right:42px">Account Security</div></div><div style="padding:18px 14px"><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:16px">Review active sign-in sessions, including detected device names and approximate IP-based locations. To estimate a city or region, each session IP is looked up by an external geolocation service. Locations may be imprecise, especially on mobile networks or VPNs.</div><section style="padding:15px;margin:0 0 20px;background:#101010;border:1px solid #292929;border-radius:13px"><div style="font-size:16px;font-weight:800;margin-bottom:7px">Two-factor authentication</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:12px">Add an authenticator app as a second sign-in step. Once enabled, SocialApp will require a current six-digit code before opening your account.</div><div id="accountSecurityMfaStatus" style="font-size:13px;color:#bbb;margin-bottom:12px">Checking authenticator status…</div><button id="accountSecurityMfaEnable" type="button" style="padding:11px 14px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Set up authenticator</button><div id="accountSecurityMfaSetup" style="display:none;margin-top:14px"><div style="font-size:13px;color:#ddd;line-height:1.5;margin-bottom:10px">Scan this QR code with your authenticator app. If you cannot scan it, enter the setup key manually.</div><img id="accountSecurityMfaQr" alt="Authenticator setup QR code" style="display:none;width:190px;height:190px;max-width:100%;background:#fff;padding:8px;border-radius:8px;object-fit:contain"><div style="font-size:12px;color:#aaa;margin:12px 0 5px">Manual setup key</div><code id="accountSecurityMfaSecret" style="display:block;overflow-wrap:anywhere;padding:10px;background:#080808;border:1px solid #333;border-radius:8px;color:#e6d7ff;font-size:13px"></code><label for="accountSecurityMfaCode" style="display:block;font-size:13px;color:#ccc;margin:14px 0 7px">Enter the six-digit code from your authenticator app</label><input id="accountSecurityMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="width:100%;box-sizing:border-box;padding:13px;border:1px solid #444;border-radius:9px;background:#080808;color:#fff;font-size:18px;letter-spacing:5px"><button id="accountSecurityMfaVerify" type="button" style="width:100%;margin-top:10px;padding:12px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Verify and enable 2FA</button></div><button id="accountSecurityMfaDisable" type="button" style="display:none;margin-top:10px;padding:10px 13px;border:1px solid #7f3030;border-radius:9px;background:#211010;color:#ffb4ab;font-weight:700">Turn off 2FA</button><div id="accountSecurityMfaMessage" role="status" style="font-size:12px;color:#aaa;margin-top:10px"></div></section><div id="accountSecuritySessionStatus" style="padding:12px;color:#aaa">Loading active sessions…</div><div id="accountSecuritySessionList"></div><button id="accountSecurityRefresh" style="margin-top:14px;padding:12px 15px;border:1px solid #444;border-radius:10px;background:#151515;color:#fff;font-weight:700">Refresh sessions</button><div style="height:1px;background:#292929;margin:22px 0"></div><div style="font-size:16px;font-weight:700;margin-bottom:8px">Sign out other devices</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:14px">This revokes your other active sessions. This device stays signed in. Other devices may need to sign in again.</div><button id="accountSecuritySignOutOthers" style="width:100%;padding:13px;border:0;border-radius:10px;background:#b42318;color:#fff;font-weight:800">Sign out all other devices</button><div style="font-size:12px;color:#888;line-height:1.5;margin-top:12px">You can also sign out a single device using the Sign out button on its session card.</div></div></div>`;
     const back = () => { screen.style.display = "none"; document.body.style.overflow = ""; window.openProfileSettings(false); };
     screen.querySelector("#accountSecurityBack")?.addEventListener("click",back);
+
+    // Authenticator-app MFA management (Supabase TOTP).
+    const mfaStatus = screen.querySelector("#accountSecurityMfaStatus");
+    const mfaEnable = screen.querySelector("#accountSecurityMfaEnable");
+    const mfaDisable = screen.querySelector("#accountSecurityMfaDisable");
+    const mfaSetup = screen.querySelector("#accountSecurityMfaSetup");
+    const mfaMessage = screen.querySelector("#accountSecurityMfaMessage");
+    let pendingMfaFactorId = "";
+    let pendingMfaChallengeId = "";
+    let verifiedMfaFactorId = "";
+    const loadMfaStatus = async () => {
+      mfaStatus.textContent = "Checking authenticator status…";
+      try {
+        const {data,error}=await supabase.auth.mfa.listFactors();
+        if(error) throw error;
+        const factors=(data?.totp||[]).filter(f=>f.status==="verified");
+        verifiedMfaFactorId=factors[0]?.id||"";
+        if(verifiedMfaFactorId){
+          mfaStatus.textContent="Authenticator app is enabled. A code is required at sign-in.";
+          mfaEnable.style.display="none";mfaSetup.style.display="none";mfaDisable.style.display="inline-block";
+        } else {
+          mfaStatus.textContent="Authenticator app is not enabled.";
+          mfaEnable.style.display="inline-block";mfaSetup.style.display="none";mfaDisable.style.display="none";
+        }
+      } catch(error){mfaStatus.textContent="Could not check 2FA status. Please try again.";mfaMessage.textContent=error.message||String(error);}
+    };
+    mfaEnable.addEventListener("click",async()=>{
+      mfaEnable.disabled=true;mfaEnable.textContent="Preparing setup…";mfaMessage.textContent="";
+      try{
+        const {data,error}=await supabase.auth.mfa.enroll({factorType:"totp",friendlyName:"SocialApp authenticator"});
+        if(error) throw error;
+        pendingMfaFactorId=data.id;
+        const qr=screen.querySelector("#accountSecurityMfaQr");
+        if(data.qr_code){qr.src=data.qr_code;qr.style.display="block";}else{qr.style.display="none";}
+        screen.querySelector("#accountSecurityMfaSecret").textContent=data.totp?.secret||"Secret unavailable. Please restart setup.";
+        const challenge=await supabase.auth.mfa.challenge({factorId:pendingMfaFactorId});
+        if(challenge.error) throw challenge.error;
+        pendingMfaChallengeId=challenge.data.id;
+        mfaSetup.style.display="block";mfaEnable.style.display="none";
+        mfaMessage.textContent="Scan or enter the key, then verify a code to finish setup.";
+      }catch(error){mfaMessage.textContent=error.message||"Could not start authenticator setup.";mfaEnable.disabled=false;mfaEnable.textContent="Set up authenticator";}
+    });
+    screen.querySelector("#accountSecurityMfaVerify").addEventListener("click",async()=>{
+      const code=String(screen.querySelector("#accountSecurityMfaCode").value||"").replace(/\D/g,"");
+      const button=screen.querySelector("#accountSecurityMfaVerify");
+      if(!/^\d{6}$/.test(code)){mfaMessage.textContent="Enter the six-digit code from your authenticator app.";return;}
+      if(!pendingMfaFactorId||!pendingMfaChallengeId){mfaMessage.textContent="Setup expired. Please start again.";return;}
+      button.disabled=true;button.textContent="Verifying…";
+      try{
+        const result=await supabase.auth.mfa.verify({factorId:pendingMfaFactorId,challengeId:pendingMfaChallengeId,code});
+        if(result.error) throw result.error;
+        pendingMfaFactorId="";pendingMfaChallengeId="";
+        mfaMessage.textContent="Two-factor authentication is now enabled.";
+        await loadMfaStatus();
+      }catch(error){mfaMessage.textContent=error.message||"The code could not be verified. Check the code and try again.";}
+      finally{button.disabled=false;button.textContent="Verify and enable 2FA";}
+    });
+    mfaDisable.addEventListener("click",async()=>{
+      if(!verifiedMfaFactorId||!confirm("Turn off two-factor authentication for this account?"))return;
+      mfaDisable.disabled=true;mfaDisable.textContent="Confirming…";mfaMessage.textContent="";
+      try{
+        const challenge=await supabase.auth.mfa.challenge({factorId:verifiedMfaFactorId});
+        if(challenge.error) throw challenge.error;
+        const code=prompt("Enter the current six-digit code from your authenticator app to turn off 2FA:");
+        if(code===null) return;
+        const verified=await supabase.auth.mfa.verify({factorId:verifiedMfaFactorId,challengeId:challenge.data.id,code:String(code).replace(/\D/g,"")});
+        if(verified.error) throw verified.error;
+        const removed=await supabase.auth.mfa.unenroll({factorId:verifiedMfaFactorId});
+        if(removed.error) throw removed.error;
+        await supabase.auth.refreshSession();
+        mfaMessage.textContent="Two-factor authentication has been turned off.";
+        await loadMfaStatus();
+      }catch(error){mfaMessage.textContent=error.message||"Could not turn off 2FA.";}
+      finally{mfaDisable.disabled=false;mfaDisable.textContent="Turn off 2FA";}
+    });
+    loadMfaStatus();
+
     const list = screen.querySelector("#accountSecuritySessionList");
     const status = screen.querySelector("#accountSecuritySessionStatus");
     const getCurrentSessionId = async () => {
