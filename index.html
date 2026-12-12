@@ -40306,7 +40306,7 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
         const factors=allTotp.filter(f=>f.status==="verified");
         const incomplete=allTotp.filter(f=>f.status!=="verified" && f.friendly_name==="SocialApp authenticator");
         verifiedMfaFactorId=factors[0]?.id||"";
-        mfaCleanup.style.display=incomplete.length?"inline-block":"none";
+        mfaCleanup.style.display="inline-block";
         if(verifiedMfaFactorId){
           mfaStatus.textContent="Authenticator app is enabled. A code is required at sign-in.";
           mfaEnable.style.display="none";mfaSetup.style.display="none";mfaDisable.style.display="inline-block";
