@@ -7777,6 +7777,38 @@ document.addEventListener('visibilitychange', () => {
 // =====================================================
 window.__socialAppLogoutInProgress = false;
 window.__socialAppAccountWorkGeneration = window.__socialAppAccountWorkGeneration || 0;
+// Remove every transient account screen at logout and before a fresh login.
+// Keep the persistent Home root, top bar, and signed-out/login surfaces.
+window.__socialAppClearTransientScreens = function () {
+  const transientScreenIds = [
+    'profileSettingsScreen', 'profileScreen', 'searchScreen', 'notificationsScreen',
+    'inboxScreen', 'chatScreen', 'storyViewer', 'commentsScreen', 'mediaViewer',
+    'nestedAvatarViewer', 'editProfileScreen', 'languageSettingsScreen',
+    'privacySettingsScreen', 'followRequestsScreen', 'savedPostsScreen',
+    'subscriptionHistorySettingsScreen', 'accountSecuritySettingsScreen',
+    'adminPanelScreen', 'appAppearanceSettingsScreen', 'socialAppPremiumScreen',
+    'accountRestrictedScreen'
+  ];
+  transientScreenIds.forEach(id => {
+    try { document.getElementById(id)?.remove(); } catch (_) {}
+  });
+  try {
+    document.querySelectorAll('.modal,.screen,.page-screen,[data-account-screen="true"]').forEach(el => {
+      if (el.id !== 'topBar' && el.id !== 'app' && el.id !== 'socialAppSignedOutScreen' && el.id !== 'socialAuthOverlay') el.remove();
+    });
+  } catch (_) {}
+  try {
+    document.querySelectorAll('.modal-open,.no-scroll,.scroll-locked,.profile-open,.screen-open').forEach(el => {
+      el.classList.remove('modal-open','no-scroll','scroll-locked','profile-open','screen-open');
+    });
+    [document.documentElement, document.body].forEach(el => {
+      if (!el) return;
+      ['overflow','overflow-y','position','touch-action','pointer-events','height','max-height'].forEach(prop => el.style.removeProperty(prop));
+    });
+    window.scrollTo(0, 0);
+  } catch (_) {}
+};
+
 window.__socialAppStopAuthenticatedWork = async function () {
   window.__socialAppLogoutInProgress = true;
   window.__socialAppSetTopbarAuthState?.(false);
@@ -7830,6 +7862,8 @@ window.__socialAppStopAuthenticatedWork = async function () {
       topBar.querySelectorAll('button').forEach(button => button.classList.remove('active','selected'));
     }
     document.getElementById('socialAuthOverlay')?.remove();
+    // Remove every previous account screen now, not after asynchronous Realtime cleanup.
+    window.__socialAppClearTransientScreens?.();
     const app = document.getElementById('app');
     if (app) app.innerHTML = '';
     ['posts','stories','storiesBar','notificationsList','chatMessages','appScreen','profileContent','searchResults'].forEach(id => document.getElementById(id)?.replaceChildren());
@@ -7867,8 +7901,8 @@ window.__socialAppStopAuthenticatedWork = async function () {
     if (typeof unreadCount !== 'undefined') unreadCount = 0;
   } catch (_) {}
 
-  // Remove detached account-only screens after the signed-out cover is visible.
-  try { document.querySelectorAll('.modal,.screen,.page-screen,[data-account-screen="true"]').forEach(el => { if (el.id !== 'socialAppSignedOutScreen' && el.id !== 'topBar') el.remove(); }); } catch (_) {}
+  // Run once more after asynchronous cleanup in case a pending UI task recreated a screen.
+  try { window.__socialAppClearTransientScreens?.(); } catch (_) {}
 };
 
 // Record a new-device login outside Supabase's auth callback lock.
@@ -8048,7 +8082,7 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
       return;
     }
 
-    const restoreScrollY = window.scrollY || 0;
+    const restoreScrollY = 0;
 
     try {
       const { data: freshSessionData, error: freshSessionError } =
@@ -8080,10 +8114,10 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
         window.activeProfileId = null;
         window.activeChatUser = null;
         window.currentChatUser = null;
-        ["profileScreen", "chatScreen", "inboxScreen", "notificationsScreen", "searchScreen", "storyViewer", "commentsScreen", "mediaViewer"].forEach(id => {
-          const screen = document.getElementById(id);
-          if (screen) { screen.style.display = "none"; screen.setAttribute("aria-hidden", "true"); }
-        });
+        // Remove stale secondary screens before rebuilding the authenticated Home.
+        // In particular, Settings is a fixed-position screen outside #app and must
+        // not remain stacked above Home after a fresh login.
+        window.__socialAppClearTransientScreens?.();
         const appRoot = document.getElementById("app");
         if (appRoot) { appRoot.style.display = "block"; appRoot.style.visibility = "visible"; appRoot.style.opacity = "1"; }
         try { history.replaceState({ appScreen: "app", data: {}, scrollY: 0 }, "", "#app"); } catch (_) {}
@@ -8155,7 +8189,7 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
           appRootAfterLogin.style.setProperty("pointer-events", "auto", "important");
           appRootAfterLogin.style.setProperty("touch-action", "pan-y", "important");
         }
-        document.querySelectorAll("#profileScreen, #chatScreen, #inboxScreen, #notificationsScreen, #searchScreen, #commentsScreen, #mediaViewer").forEach(el => {
+        document.querySelectorAll("#profileSettingsScreen, #profileScreen, #chatScreen, #inboxScreen, #notificationsScreen, #searchScreen, #commentsScreen, #mediaViewer, #accountSecuritySettingsScreen, #socialAppPremiumScreen").forEach(el => {
           el.style.setProperty("display", "none", "important");
           el.style.setProperty("pointer-events", "none", "important");
         });
@@ -8208,7 +8242,7 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
 
       requestAnimationFrame(() => {
         window.scrollTo({
-          top: restoreScrollY,
+          top: 0,
           left: 0,
           behavior: "auto"
         });
@@ -8305,10 +8339,13 @@ window.logout = async function () {
     return;
   }
 
-  // Lock the app and show the signed-out shell before waiting on any network work.
+  // Lock the app and show the signed-out shell immediately, then allow a short,
+  // bounded window for account timers and Realtime channels to shut down.
   try {
     const cleanup = window.__socialAppStopAuthenticatedWork?.();
-    if (cleanup && typeof cleanup.catch === 'function') cleanup.catch(e => console.warn('Logout cleanup:', e));
+    if (cleanup && typeof cleanup.then === 'function') {
+      await Promise.race([cleanup, new Promise(resolve => setTimeout(resolve, 1600))]);
+    }
   } catch (e) { console.warn('Logout cleanup:', e); }
 
   // Presence is best-effort; it must never prevent logout.
@@ -8352,10 +8389,43 @@ window.logout = async function () {
   // Clear local references and navigation regardless of network outcome.
   currentUser = null;
   session = null;
+  window.__appStarted = false;
+  window.__authAppRefreshInProgress = false;
+  window.__socialAppMfaVerifiedForSession = false;
+  window.__socialAppMfaVerifiedUserId = null;
+  window.__socialAppMfaGatePromise = null;
+  window.__socialAppStartAfterMfa = null;
+  window.__homeProfileScrollSnapshot = null;
+  window.homeWasExplicitlyClicked = false;
+  window.homeScrollY = 0;
+  window.homeScrollPosition = 0;
+  window.currentProfile = null;
+  window.viewedProfile = null;
+  window.activeProfileId = null;
+  window.activeChatUser = null;
+  window.currentChatUser = null;
+  window.__socialAppSecurityChannel = null;
+  window.__socialAppSecurityUserId = null;
+  window.__messageStateReconcileInProgress = false;
+  window.__chatIncrementalRefreshInProgress = false;
+  window.feedCache = { explore: [], following: [] };
+  window.postsState = [];
+  window.renderedPosts = new Set();
+  window.notificationCache = [];
+  window.seenNotifications = new Set();
+  try {
+    if (window.appNavigation) {
+      window.appNavigation.stack = [];
+      window.appNavigation.current = { screen: 'app', data: {}, scrollY: 0, timestamp: Date.now() };
+    }
+  } catch (_) {}
   try {
     sessionStorage.removeItem('appNavigationState');
+    sessionStorage.removeItem('socialAppPreviousDocumentEnded');
     localStorage.removeItem('socialAppNavigationState');
     localStorage.removeItem('socialAppLastScreenState');
+    window.__socialAppSavedNavigation = null;
+    window.__socialAppForceFreshStart = true;
   } catch (_) {}
   try { history.replaceState({ appScreen: 'app', data: {}, scrollY: 0 }, '', '#app'); } catch (_) {}
   window.__socialAppLogoutInProgress = true;
@@ -40391,6 +40461,129 @@ window.__schedulePrivacySettingsPrefetch = function (uid) {
 };
 
 window.openAccountSecuritySettings = async function (addHistory = true) {
+    // Keep Account Security synchronized with the currently applied app appearance.
+    if (!document.getElementById("accountSecurityAppearanceCss")) {
+      const style = document.createElement("style");
+      style.id = "accountSecurityAppearanceCss";
+      style.textContent = `
+        #accountSecuritySettingsScreen {
+          background:var(--screen-bg,var(--bg,#0f0f0f)) !important;
+          color:var(--screen-text,var(--text,#fff)) !important;
+          font-family:inherit !important;
+        }
+        #accountSecuritySettingsScreen > div,
+        #accountSecuritySettingsScreen [data-account-security-surface] {
+          background:var(--screen-bg,var(--bg,#0f0f0f)) !important;
+          color:var(--screen-text,var(--text,#fff)) !important;
+        }
+        #accountSecuritySettingsScreen header,
+        #accountSecuritySettingsScreen [data-account-security-header] {
+          background:var(--screen-surface,var(--card,#181818)) !important;
+          color:var(--screen-text,var(--text,#fff)) !important;
+          border-color:var(--screen-border,var(--border,#303030)) !important;
+        }
+        #accountSecuritySettingsScreen section,
+        #accountSecuritySettingsScreen [data-session-card],
+        #accountSecuritySettingsScreen #accountSecurityMfaFactors {
+          background:var(--screen-surface,var(--card,#181818)) !important;
+          color:var(--screen-text,var(--text,#fff)) !important;
+          border-color:var(--screen-border,var(--border,#303030)) !important;
+          border-radius:var(--sa-card-radius,13px) !important;
+        }
+        #accountSecuritySettingsScreen :is(p,label,small,[id*="Status"],[id*="Message"],[id*="FactorList"],[data-session-location]) {
+          color:var(--screen-muted,#aaa) !important;
+        }
+        #accountSecuritySettingsScreen :is(strong,section div,header div) { color:var(--screen-text,var(--text,#fff)); }
+        #accountSecuritySettingsScreen button:not(#accountSecuritySignOutOthers):not([data-revoke-session]) {
+          accent-color:var(--sa-accent,#8a2be2);
+        }
+        #accountSecuritySettingsScreen #accountSecurityBack,
+        #accountSecuritySettingsScreen #accountSecurityMfaFactorRefresh,
+        #accountSecuritySettingsScreen #accountSecurityRefresh,
+        #accountSecuritySettingsScreen #accountSecurityMfaCancel {
+          background:var(--screen-soft,var(--button,#292929)) !important;
+          color:var(--screen-text,var(--text,#fff)) !important;
+          border-color:var(--screen-border,var(--border,#444)) !important;
+        }
+        #accountSecuritySettingsScreen #accountSecurityMfaEnable,
+        #accountSecuritySettingsScreen #accountSecurityMfaVerify {
+          background:var(--sa-accent,#8a2be2) !important; color:#fff !important;
+        }
+        #accountSecuritySettingsScreen #accountSecurityMfaCopy {
+          background:color-mix(in srgb,var(--sa-accent,#8a2be2) 18%,var(--screen-surface,#181818)) !important;
+          color:var(--screen-text,#fff) !important; border-color:var(--sa-accent,#8a2be2) !important;
+        }
+        #accountSecuritySettingsScreen :is(input,code) {
+          background:var(--screen-input,var(--screen-surface-2,#080808)) !important;
+          color:var(--screen-text,var(--text,#fff)) !important;
+          border-color:var(--screen-border,var(--border,#444)) !important;
+        }
+        #accountSecuritySettingsScreen [data-session-card] { padding:var(--sa-security-card-padding,14px) !important; }
+        #accountSecuritySettingsScreen [data-session-card] [data-session-location] { color:var(--screen-muted,#aaa) !important; }
+        #accountSecuritySettingsScreen #accountSecuritySignOutOthers,
+        #accountSecuritySettingsScreen [data-revoke-session] { background:#8f2525 !important;color:#fff !important; }
+        #accountSecuritySettingsScreen hr,
+        #accountSecuritySettingsScreen [data-account-security-divider] { border-color:var(--screen-border,#303030) !important; }
+        /* High-contrast light theme: override legacy inline dark-theme text colours. */
+        body.light #accountSecuritySettingsScreen,
+        body.light #accountSecuritySettingsScreen [data-account-security-surface] {
+          background:#f5f5f8 !important; color:#20202a !important;
+          --screen-bg:#f5f5f8; --screen-surface:#ffffff; --screen-surface-2:#ffffff;
+          --screen-text:#20202a; --screen-muted:#555563; --screen-border:#d7d7e0;
+          --screen-soft:#ececf2; --screen-input:#ffffff;
+        }
+        body.light #accountSecuritySettingsScreen :is(div,span,p,label,small,strong,b,em,code,h1,h2,h3,li,a) {
+          color:#20202a !important;
+        }
+        body.light #accountSecuritySettingsScreen :is(p,label,small,[id*="Status"],[id*="Message"],[id*="FactorList"],[data-session-location]) {
+          color:#555563 !important;
+        }
+        /* Keep the current-device marker visibly green on light backgrounds. */
+        body.light #accountSecuritySettingsScreen [data-current-device-badge] {
+          background:#dcfce7 !important;
+          color:#166534 !important;
+          border:1px solid #86efac !important;
+          font-weight:800 !important;
+        }
+        body.light #accountSecuritySettingsScreen header,
+        body.light #accountSecuritySettingsScreen [data-account-security-header] {
+          background:#ffffff !important; color:#20202a !important; border-color:#d7d7e0 !important;
+        }
+        body.light #accountSecuritySettingsScreen section,
+        body.light #accountSecuritySettingsScreen [data-session-card],
+        body.light #accountSecuritySettingsScreen #accountSecurityMfaFactors {
+          background:#ffffff !important; color:#20202a !important; border-color:#d7d7e0 !important;
+        }
+        body.light #accountSecuritySettingsScreen :is(input,select,textarea) {
+          background:#ffffff !important; color:#20202a !important; border-color:#bdbdc9 !important;
+          caret-color:#20202a !important;
+        }
+        body.light #accountSecuritySettingsScreen input::placeholder { color:#777783 !important; opacity:1 !important; }
+        body.light #accountSecuritySettingsScreen code,
+        body.light #accountSecuritySettingsScreen #accountSecurityMfaCopy {
+          background:#f0edf5 !important; color:#38234f !important; border-color:#c9b9dc !important;
+        }
+        body.light #accountSecuritySettingsScreen #accountSecurityBack,
+        body.light #accountSecuritySettingsScreen #accountSecurityMfaFactorRefresh,
+        body.light #accountSecuritySettingsScreen #accountSecurityRefresh,
+        body.light #accountSecuritySettingsScreen #accountSecurityMfaCancel {
+          background:#ececf2 !important; color:#20202a !important; border-color:#c9c9d3 !important;
+        }
+        body.light #accountSecuritySettingsScreen #accountSecurityMfaEnable,
+        body.light #accountSecuritySettingsScreen #accountSecurityMfaVerify,
+        body.light #accountSecuritySettingsScreen #accountSecuritySignOutOthers,
+        body.light #accountSecuritySettingsScreen [data-revoke-session] {
+          color:#ffffff !important;
+        }
+        body.light #accountSecuritySettingsScreen hr,
+        body.light #accountSecuritySettingsScreen [data-account-security-divider] { border-color:#d7d7e0 !important; }
+      `;
+      document.head.appendChild(style);
+    }
+    const appearance = window.__socialAppAppearancePrefs || {};
+    const compact = appearance.density === "compact";
+    document.documentElement.style.setProperty("--sa-card-radius", appearance.card_style === "square" ? "5px" : "13px");
+    document.documentElement.style.setProperty("--sa-security-card-padding", compact ? "10px" : "14px");
     const uid = session?.user?.id;
     if (!uid) { alert("Please sign in to manage account security."); return false; }
     const screenId = "accountSecuritySettingsScreen";
@@ -40402,7 +40595,7 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
     document.body.style.overflow="hidden";
     if (typeof window.hideTopBar === "function") window.hideTopBar();
     if (typeof window.navigateToScreen === "function") window.navigateToScreen(screenId,{userId:uid,returnScreen:"profileSettingsScreen"},addHistory);
-    screen.innerHTML = `<div style="min-height:100%;padding-bottom:30px;background:#000;color:#fff;font-family:Arial,sans-serif;box-sizing:border-box"><div style="height:58px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #222;position:sticky;top:0;background:#000;z-index:2"><button id="accountSecurityBack" style="width:42px;height:42px;border:0;border-radius:50%;background:#151515;color:#fff;font-size:24px">←</button><div style="flex:1;text-align:center;font-size:19px;font-weight:700;margin-right:42px">Account Security</div></div><div style="padding:18px 14px"><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:16px">Review active sign-in sessions, including detected device names and approximate IP-based locations. To estimate a city or region, each session IP is looked up by an external geolocation service. Locations may be imprecise, especially on mobile networks or VPNs.</div><section style="padding:15px;margin:0 0 20px;background:#101010;border:1px solid #292929;border-radius:13px"><div style="font-size:16px;font-weight:800;margin-bottom:7px">Two-factor authentication</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:12px">Add an authenticator app as a second sign-in step. Once enabled, SocialApp will require a current six-digit code before opening your account.</div><div id="accountSecurityMfaStatus" style="font-size:13px;color:#bbb;margin-bottom:12px">Checking authenticator status…</div><div id="accountSecurityMfaFactors" style="margin:10px 0 14px;padding:10px;border:1px solid #333;border-radius:9px;background:#090909"><div style="font-size:13px;font-weight:700;margin-bottom:7px">Registered authentication factors</div><div id="accountSecurityMfaFactorList" style="font-size:12px;color:#aaa">Loading factor details…</div><button id="accountSecurityMfaFactorRefresh" type="button" style="margin-top:10px;padding:8px 11px;border:1px solid #555;border-radius:8px;background:#171717;color:#fff;font-weight:700">Refresh factor list</button></div><button id="accountSecurityMfaEnable" type="button" style="padding:11px 14px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Set up authenticator</button><div id="accountSecurityMfaSetup" style="display:none;margin-top:14px"><div style="font-size:13px;color:#ddd;line-height:1.5;margin-bottom:10px">Scan this QR code with your authenticator app. If you cannot scan it, enter the setup key manually.</div><img id="accountSecurityMfaQr" alt="Authenticator setup QR code" style="display:none;width:190px;height:190px;max-width:100%;background:#fff;padding:8px;border-radius:8px;object-fit:contain"><div style="font-size:12px;color:#aaa;margin:12px 0 5px">Manual setup key</div><code id="accountSecurityMfaSecret" tabindex="0" style="display:block;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;padding:10px;background:#080808;border:1px solid #333;border-radius:8px;color:#e6d7ff;font-size:13px"></code><button id="accountSecurityMfaCopy" type="button" style="width:100%;margin-top:8px;padding:11px;border:1px solid #6d42a5;border-radius:9px;background:#21142f;color:#ead8ff;font-weight:800">Copy setup key</button><label for="accountSecurityMfaCode" style="display:block;font-size:13px;color:#ccc;margin:14px 0 7px">Enter the six-digit code from your authenticator app</label><input id="accountSecurityMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="width:100%;box-sizing:border-box;padding:13px;border:1px solid #444;border-radius:9px;background:#080808;color:#fff;font-size:18px;letter-spacing:5px"><button id="accountSecurityMfaVerify" type="button" style="width:100%;margin-top:10px;padding:12px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Verify and enable 2FA</button><button id="accountSecurityMfaCancel" type="button" style="width:100%;margin-top:8px;padding:11px;border:1px solid #555;border-radius:9px;background:#171717;color:#ddd;font-weight:700">Cancel setup</button></div><button id="accountSecurityMfaDisable" type="button" style="display:none;margin-top:10px;padding:10px 13px;border:1px solid #7f3030;border-radius:9px;background:#211010;color:#ffb4ab;font-weight:700">Turn off 2FA</button><div id="accountSecurityMfaMessage" role="status" style="font-size:12px;color:#aaa;margin-top:10px"></div></section><div id="accountSecuritySessionStatus" style="padding:12px;color:#aaa">Loading active sessions…</div><div id="accountSecuritySessionList"></div><button id="accountSecurityRefresh" style="margin-top:14px;padding:12px 15px;border:1px solid #444;border-radius:10px;background:#151515;color:#fff;font-weight:700">Refresh sessions</button><div style="height:1px;background:#292929;margin:22px 0"></div><div style="font-size:16px;font-weight:700;margin-bottom:8px">Sign out other devices</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:14px">This revokes your other active sessions. This device stays signed in. Other devices may need to sign in again.</div><button id="accountSecuritySignOutOthers" style="width:100%;padding:13px;border:0;border-radius:10px;background:#b42318;color:#fff;font-weight:800">Sign out all other devices</button><div style="font-size:12px;color:#888;line-height:1.5;margin-top:12px">You can also sign out a single device using the Sign out button on its session card.</div></div></div>`;
+    screen.innerHTML = `<div data-account-security-surface style="min-height:100%;padding-bottom:30px;background:#000;color:#fff;font-family:Arial,sans-serif;box-sizing:border-box"><div data-account-security-header style="height:58px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #222;position:sticky;top:0;background:#000;z-index:2"><button id="accountSecurityBack" style="width:42px;height:42px;border:0;border-radius:50%;background:#151515;color:#fff;font-size:24px">←</button><div style="flex:1;text-align:center;font-size:19px;font-weight:700;margin-right:42px">Account Security</div></div><div style="padding:18px 14px"><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:16px">Review active sign-in sessions, including detected device names and approximate IP-based locations. To estimate a city or region, each session IP is looked up by an external geolocation service. Locations may be imprecise, especially on mobile networks or VPNs.</div><section style="padding:15px;margin:0 0 20px;background:#101010;border:1px solid #292929;border-radius:13px"><div style="font-size:16px;font-weight:800;margin-bottom:7px">Two-factor authentication</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:12px">Add an authenticator app as a second sign-in step. Once enabled, SocialApp will require a current six-digit code before opening your account.</div><div id="accountSecurityMfaStatus" style="font-size:13px;color:#bbb;margin-bottom:12px">Checking authenticator status…</div><div id="accountSecurityMfaFactors" style="margin:10px 0 14px;padding:10px;border:1px solid #333;border-radius:9px;background:#090909"><div style="font-size:13px;font-weight:700;margin-bottom:7px">Registered authentication factors</div><div id="accountSecurityMfaFactorList" style="font-size:12px;color:#aaa">Loading factor details…</div><button id="accountSecurityMfaFactorRefresh" type="button" style="margin-top:10px;padding:8px 11px;border:1px solid #555;border-radius:8px;background:#171717;color:#fff;font-weight:700">Refresh factor list</button></div><button id="accountSecurityMfaEnable" type="button" style="padding:11px 14px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Set up authenticator</button><div id="accountSecurityMfaSetup" style="display:none;margin-top:14px"><div style="font-size:13px;color:#ddd;line-height:1.5;margin-bottom:10px">Scan this QR code with your authenticator app. If you cannot scan it, enter the setup key manually.</div><img id="accountSecurityMfaQr" alt="Authenticator setup QR code" style="display:none;width:190px;height:190px;max-width:100%;background:#fff;padding:8px;border-radius:8px;object-fit:contain"><div style="font-size:12px;color:#aaa;margin:12px 0 5px">Manual setup key</div><code id="accountSecurityMfaSecret" tabindex="0" style="display:block;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;padding:10px;background:#080808;border:1px solid #333;border-radius:8px;color:#e6d7ff;font-size:13px"></code><button id="accountSecurityMfaCopy" type="button" style="width:100%;margin-top:8px;padding:11px;border:1px solid #6d42a5;border-radius:9px;background:#21142f;color:#ead8ff;font-weight:800">Copy setup key</button><label for="accountSecurityMfaCode" style="display:block;font-size:13px;color:#ccc;margin:14px 0 7px">Enter the six-digit code from your authenticator app</label><input id="accountSecurityMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="width:100%;box-sizing:border-box;padding:13px;border:1px solid #444;border-radius:9px;background:#080808;color:#fff;font-size:18px;letter-spacing:5px"><button id="accountSecurityMfaVerify" type="button" style="width:100%;margin-top:10px;padding:12px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Verify and enable 2FA</button><button id="accountSecurityMfaCancel" type="button" style="width:100%;margin-top:8px;padding:11px;border:1px solid #555;border-radius:9px;background:#171717;color:#ddd;font-weight:700">Cancel setup</button></div><button id="accountSecurityMfaDisable" type="button" style="display:none;margin-top:10px;padding:10px 13px;border:1px solid #7f3030;border-radius:9px;background:#211010;color:#ffb4ab;font-weight:700">Turn off 2FA</button><div id="accountSecurityMfaMessage" role="status" style="font-size:12px;color:#aaa;margin-top:10px"></div></section><div id="accountSecuritySessionStatus" style="padding:12px;color:#aaa">Loading active sessions…</div><div id="accountSecuritySessionList"></div><button id="accountSecurityRefresh" style="margin-top:14px;padding:12px 15px;border:1px solid #444;border-radius:10px;background:#151515;color:#fff;font-weight:700">Refresh sessions</button><div style="height:1px;background:#292929;margin:22px 0"></div><div style="font-size:16px;font-weight:700;margin-bottom:8px">Sign out other devices</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:14px">This revokes your other active sessions. This device stays signed in. Other devices may need to sign in again.</div><button id="accountSecuritySignOutOthers" style="width:100%;padding:13px;border:0;border-radius:10px;background:#b42318;color:#fff;font-weight:800">Sign out all other devices</button><div style="font-size:12px;color:#888;line-height:1.5;margin-top:12px">You can also sign out a single device using the Sign out button on its session card.</div></div></div>`;
     let securityBackInProgress = false;
     const back = async (fromHistory = false) => {
       if (securityBackInProgress || screen.style.display === "none") return;
@@ -40719,7 +40912,7 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
         })();
         geoCache.set(ip,promise); return promise;
       };
-      list.innerHTML=rows.map((row,index)=>{const current=String(row.session_id)===currentId;const {device,browser}=describeDevice(String(row.user_agent||""));const date=row.refreshed_at||row.updated_at||row.created_at;const when=date?new Date(date).toLocaleString():"Activity time unavailable";return `<div data-session-card="${index}" style="padding:14px;margin:10px 0;background:#111;border:1px solid ${current?"#8a2be2":"#292929"};border-radius:12px"><div style="display:flex;justify-content:space-between;gap:10px;align-items:center"><strong>${escapeHtml(device)}</strong>${current?'<span style="font-size:11px;color:#c9a5ff;font-weight:700">THIS DEVICE</span>':`<button type="button" data-revoke-session="${escapeHtml(row.session_id)}" style="padding:7px 10px;border:1px solid #8b2b2b;border-radius:8px;background:#241010;color:#ffb4ab;font-weight:700">Sign out</button>`}</div><div style="font-size:13px;color:#bbb;margin-top:6px">${escapeHtml(browser)} · ${escapeHtml(when)}</div><div style="font-size:12px;color:#aaa;margin-top:6px" data-session-location>Location: Looking up approximate location…</div><div style="font-size:12px;color:#888;margin-top:5px">IP: ${escapeHtml(row.ip_address||"Unavailable")}</div></div>`;}).join("");
+      list.innerHTML=rows.map((row,index)=>{const current=String(row.session_id)===currentId;const {device,browser}=describeDevice(String(row.user_agent||""));const date=row.refreshed_at||row.updated_at||row.created_at;const when=date?new Date(date).toLocaleString():"Activity time unavailable";return `<div data-session-card="${index}" style="padding:14px;margin:10px 0;background:#111;border:1px solid ${current?"#8a2be2":"#292929"};border-radius:12px"><div style="display:flex;justify-content:space-between;gap:10px;align-items:center"><strong>${escapeHtml(device)}</strong>${current?'<span data-current-device-badge style="display:inline-flex;align-items:center;padding:4px 9px;border-radius:999px;background:#173d2b;color:#b8f5ce;border:1px solid #287a4b;font-size:11px;font-weight:800;letter-spacing:.35px">THIS DEVICE</span>':`<button type="button" data-revoke-session="${escapeHtml(row.session_id)}" style="padding:7px 10px;border:1px solid #8b2b2b;border-radius:8px;background:#241010;color:#ffb4ab;font-weight:700">Sign out</button>`}</div><div style="font-size:13px;color:#bbb;margin-top:6px">${escapeHtml(browser)} · ${escapeHtml(when)}</div><div style="font-size:12px;color:#aaa;margin-top:6px" data-session-location>Location: Looking up approximate location…</div><div style="font-size:12px;color:#888;margin-top:5px">IP: ${escapeHtml(row.ip_address||"Unavailable")}</div></div>`;}).join("");
       list.querySelectorAll('[data-revoke-session]').forEach(button=>button.addEventListener('click',async()=>{const sessionId=button.getAttribute('data-revoke-session');if(!sessionId||button.disabled)return;if(!confirm('Sign out this device? It will need to sign in again.'))return;button.disabled=true;button.textContent='Signing out…';try{const {data,error}=await supabase.rpc('revoke_my_session',{p_session_id:sessionId});if(error)throw error;if(Number(data)!==1)throw new Error('That session is no longer active. Refreshing the list.');status.textContent='Selected device signed out.';await load();}catch(err){console.error('Individual session sign-out failed:',err);alert(err.message||'Could not sign out this device.');button.disabled=false;button.textContent='Sign out';}}));
       rows.forEach(async(row,index)=>{const target=list.querySelector(`[data-session-card="${index}"] [data-session-location]`);if(!target)return;const location=await getApproxLocation(row.ip_address||"");if(target.isConnected)target.textContent="Location: "+location;});
     };
