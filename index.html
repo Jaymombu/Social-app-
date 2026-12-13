@@ -7811,6 +7811,7 @@ window.__socialAppClearTransientScreens = function () {
 
 window.__socialAppStopAuthenticatedWork = async function () {
   window.__socialAppLogoutInProgress = true;
+  window.__socialAppResetTopbarForSignedOut?.();
   window.__socialAppSetTopbarAuthState?.(false);
   window.__socialAppAccountWorkGeneration++;
 
@@ -7857,9 +7858,8 @@ window.__socialAppStopAuthenticatedWork = async function () {
     }
     if (topBar) {
       topBar.style.setProperty('z-index', '2147483647', 'important');
+      window.__socialAppResetTopbarForSignedOut?.();
       window.__socialAppSetTopbarAuthState?.(false);
-      topBar.querySelectorAll('#homePostBadge,#chatBadge,#notificationBadge').forEach(badge => { badge.textContent = '0'; badge.style.display = 'none'; });
-      topBar.querySelectorAll('button').forEach(button => button.classList.remove('active','selected'));
     }
     document.getElementById('socialAuthOverlay')?.remove();
     // Remove every previous account screen now, not after asynchronous Realtime cleanup.
@@ -8017,6 +8017,10 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
   if ((event === "SIGNED_IN" || event === "INITIAL_SESSION") && currentUser) {
     window.__socialAppLogoutInProgress = false;
     window.__socialAppLogoutRequestInProgress = false;
+    // MFA has already been checked above for SIGNED_IN. Re-enable native Back
+    // only after this authenticated state is accepted, and start with a clean
+    // WebView history root rather than resurrecting pre-logout screens.
+    window.setNativeWebViewAuthenticated?.(true, true);
     window.__socialAppSetTopbarAuthState?.(true);
     // Always attach the security listener and session monitor, including when
     // Supabase emits SIGNED_IN again for an already-open Android WebView.
@@ -8339,6 +8343,11 @@ window.logout = async function () {
     return;
   }
 
+  // Android WebView keeps a separate native Back stack from JavaScript history.
+  // Clear it as soon as logout is confirmed so signed-out Back cannot reveal
+  // authenticated screens left over from this account.
+  window.setNativeWebViewAuthenticated?.(false, true);
+
   // Lock the app and show the signed-out shell immediately, then allow a short,
   // bounded window for account timers and Realtime channels to shut down.
   try {
@@ -8429,6 +8438,7 @@ window.logout = async function () {
   } catch (_) {}
   try { history.replaceState({ appScreen: 'app', data: {}, scrollY: 0 }, '', '#app'); } catch (_) {}
   window.__socialAppLogoutInProgress = true;
+  window.__socialAppResetTopbarForSignedOut?.();
   window.__socialAppSetTopbarAuthState?.(false);
   const signedOutScreen = document.getElementById('socialAppSignedOutScreen');
   const visibleTopBar = document.getElementById('topBar');
@@ -46105,6 +46115,25 @@ window.__socialAppSetTopbarAuthState = function(isAuthenticated){
   });
 };
 
+// Immediately return the persistent top bar to a neutral signed-out state.
+// Keep it visible (the app's intended layout), but remove stale selection,
+// badge counts, pressed states and authenticated interaction affordances.
+window.__socialAppResetTopbarForSignedOut = function(){
+  const bar = document.getElementById("topBar");
+  if (!bar) return;
+  window.__socialAppSetTopbarAuthState?.(false);
+  bar.querySelectorAll("button").forEach(button => {
+    button.classList.remove("active", "selected", "is-active");
+    button.setAttribute("aria-pressed", "false");
+    button.removeAttribute("data-active");
+  });
+  bar.querySelectorAll("#homePostBadge,#chatBadge,#notificationBadge").forEach(badge => {
+    badge.textContent = "0";
+    badge.style.display = "none";
+  });
+  bar.setAttribute("data-auth-state", "signed-out");
+};
+
 if (topBar && !topBar.__socialAppAuthGateInstalled) {
   topBar.__socialAppAuthGateInstalled = true;
   topBar.addEventListener("click", async event => {
@@ -52170,6 +52199,25 @@ window.setNativeViewOnceSecurity = function(enabled){
         console.warn("View Once native security bridge unavailable:", e);
     }
     return false;
+};
+
+// Keep Android's native WebView Back stack aligned with authentication.
+// The Android wrapper implements these methods; browsers safely ignore them.
+window.setNativeWebViewAuthenticated = function(authenticated, clearHistory){
+    try {
+        const bridge = window.AndroidSecure;
+        if (!bridge) return false;
+        if (typeof bridge.setAuthenticated === "function") {
+            bridge.setAuthenticated(Boolean(authenticated));
+        }
+        if (clearHistory && typeof bridge.clearWebViewHistory === "function") {
+            bridge.clearWebViewHistory();
+        }
+        return true;
+    } catch (e) {
+        console.warn("Native WebView navigation bridge unavailable:", e);
+        return false;
+    }
 };
 
 window.enableViewOnceProtection = function(viewer){
