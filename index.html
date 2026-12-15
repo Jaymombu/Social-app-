@@ -55395,42 +55395,40 @@ async function loadUnreadCount() {
 
   if (!currentUser) return;
 
-  const {
-    data,
-    error
-  } =
-    await supabase
+  try {
+    // Read unread notification IDs so items represented by a permission
+    // request are not counted twice in the top-bar badge.
+    const { data: unreadRows, error: unreadError } = await supabase
       .from("notifications")
-      .select(
-        "id",
-        {
-          count: "exact"
-        }
-      )
-      .eq(
-        "user_id",
-        currentUser.id
-      )
-      .eq(
-        "read",
-        false
-      );
+      .select("id")
+      .eq("user_id", currentUser.id)
+      .eq("read", false);
 
-  if (error) {
+    if (unreadError) throw unreadError;
 
-    console.log(error);
+    // Pending and kept-blocked requests replace their original notification
+    // in the list. Only pending requests contribute to the badge.
+    const { data: permissionRows, error: permissionError } = await supabase
+      .from("notification_permission_requests")
+      .select("notification_id,status")
+      .eq("user_id", currentUser.id)
+      .in("status", ["pending", "kept_blocked"]);
 
-    return;
+    if (permissionError) throw permissionError;
 
+    const suppressedIds = new Set((permissionRows || [])
+      .filter(row => row.notification_id != null)
+      .map(row => String(row.notification_id)));
+    const visibleUnreadCount = (unreadRows || [])
+      .filter(row => !suppressedIds.has(String(row.id))).length;
+    const pendingRequestCount = (permissionRows || [])
+      .filter(row => row.status === "pending").length;
+
+    unreadCount = visibleUnreadCount + pendingRequestCount;
+    updateNotifBadge();
+  } catch (error) {
+    console.warn("Could not refresh notification badge count:", error);
   }
-
-  unreadCount =
-    data
-      ? data.length
-      : 0;
-
-  updateNotifBadge();
-
 }
 
 function updateNotifBadge() {
@@ -61834,6 +61832,7 @@ window.openNotification = openNotification;
 // notifications and permission requests without changing the active screen.
 window.loadNotifications = loadNotifications;
 window.loadUnreadCount = loadUnreadCount;
+window.__saGetCurrentUserId = () => currentUser?.id || null;
 window.openProfile = openProfile;
 window.openEditProfile = openEditProfile;
 
@@ -65861,7 +65860,7 @@ body.light #profileScrollContainer.profile-theme-surface #profilePosts .post-car
   // without navigating away from the user's current screen.
   async function refreshOnForeground(force = false){
     if (document.visibilityState === "hidden" || document.hidden) return;
-    const userId = window.currentUser?.id || window.session?.user?.id || null;
+    const userId = window.__saGetCurrentUserId?.() || window.session?.user?.id || null;
     if (!userId) return;
     const now = Date.now();
     if (!force && now - lastForegroundRefreshAt < 3500) return;
