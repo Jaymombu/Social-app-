@@ -61830,7 +61830,9 @@ window.commentPressStart = commentPressStart;
 window.closeComments = closeComments;
 window.openNotifications = openNotifications;
 window.openNotification = openNotification;
-
+// Expose the module-scoped loader so foreground-resume refresh can re-query
+// notifications and permission requests without changing the active screen.
+window.loadNotifications = loadNotifications;
 window.loadUnreadCount = loadUnreadCount;
 window.openProfile = openProfile;
 window.openEditProfile = openEditProfile;
@@ -65849,21 +65851,79 @@ body.light #profileScrollContainer.profile-theme-surface #profilePosts .post-car
   if (window.__saNotificationPermissionPromptRuntime) return;
   window.__saNotificationPermissionPromptRuntime = true;
   let refreshTimer = null;
-  async function refreshIfVisible(){
-    const list = document.getElementById("notificationsList");
-    const screen = document.getElementById("notificationsScreen");
+  let refreshInFlight = null;
+  let lastForegroundRefreshAt = 0;
+  let resumeTimer = null;
+
+  // Refresh account notification data whenever the app returns to the
+  // foreground, even when the Notifications screen is not currently open.
+  // This updates pending permission requests and the top-bar unread badge
+  // without navigating away from the user's current screen.
+  async function refreshOnForeground(force = false){
+    if (document.visibilityState === "hidden" || document.hidden) return;
     const userId = window.currentUser?.id || window.session?.user?.id || null;
-    if (!list || !screen || screen.style.display === "none" || !userId) return;
-    if (typeof window.loadNotifications === "function") await window.loadNotifications();
+    if (!userId) return;
+    const now = Date.now();
+    if (!force && now - lastForegroundRefreshAt < 3500) return;
+    if (refreshInFlight) return refreshInFlight;
+    lastForegroundRefreshAt = now;
+
+    refreshInFlight = (async () => {
+      const list = document.getElementById("notificationsList");
+      const screen = document.getElementById("notificationsScreen");
+      const listWasVisible = !!(list && screen && screen.style.display !== "none");
+      const savedListScroll = listWasVisible ? list.scrollTop : null;
+      try {
+        if (typeof window.loadNotifications === "function") {
+          await window.loadNotifications();
+        }
+        if (typeof window.loadUnreadCount === "function") {
+          await window.loadUnreadCount();
+        }
+      } catch (error) {
+        console.warn("SocialApp foreground notification refresh deferred:", error);
+      } finally {
+        // Keep the current Notifications list position if it was on screen.
+        if (savedListScroll !== null) {
+          requestAnimationFrame(() => {
+            const currentList = document.getElementById("notificationsList");
+            const currentScreen = document.getElementById("notificationsScreen");
+            if (currentList && currentScreen && currentScreen.style.display !== "none") {
+              currentList.scrollTop = savedListScroll;
+            }
+          });
+        }
+      }
+    })();
+    try { await refreshInFlight; }
+    finally { refreshInFlight = null; }
   }
+
+  function scheduleForegroundRefresh(force = false){
+    if (resumeTimer) window.clearTimeout(resumeTimer);
+    resumeTimer = window.setTimeout(() => {
+      resumeTimer = null;
+      refreshOnForeground(force);
+    }, 250);
+  }
+
   function start(){
     if (refreshTimer) window.clearInterval(refreshTimer);
-    refreshIfVisible();
-    refreshTimer = window.setInterval(refreshIfVisible, 20000);
+    scheduleForegroundRefresh(true);
+    // While Notifications is open, continue checking for newly-created
+    // permission requests. Foreground resume refresh works on every screen.
+    refreshTimer = window.setInterval(() => {
+      const screen = document.getElementById("notificationsScreen");
+      if (screen && screen.style.display !== "none") refreshOnForeground(true);
+    }, 20000);
   }
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshIfVisible(); });
-  window.addEventListener("focus", refreshIfVisible);
-  window.addEventListener("online", refreshIfVisible);
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) scheduleForegroundRefresh(true);
+  });
+  window.addEventListener("focus", () => scheduleForegroundRefresh(false));
+  window.addEventListener("pageshow", () => scheduleForegroundRefresh(true));
+  window.addEventListener("online", () => scheduleForegroundRefresh(true));
   window.addEventListener("socialapp:session-ready", start);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, {once:true});
   else start();
