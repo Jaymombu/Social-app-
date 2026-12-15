@@ -65753,5 +65753,123 @@ body.light #profileScrollContainer.profile-theme-surface #profilePosts .post-car
   z-index:50 !important;
 }
 </style>
+<script id="saNotificationPermissionPromptRuntime">
+(function installSocialAppNotificationPermissionPrompts(){
+  if (window.__saNotificationPermissionPromptRuntime) return;
+  window.__saNotificationPermissionPromptRuntime = true;
+  let checking = false;
+  let activeRequestId = null;
+  let pollHandle = null;
+
+  function currentUserId(){
+    return window.currentUser?.id || window.session?.user?.id || null;
+  }
+
+  function closePrompt(){
+    const existing = document.getElementById('saNotificationPermissionPrompt');
+    if (existing) existing.remove();
+    activeRequestId = null;
+    window.__saNotificationPermissionOpen = false;
+  }
+
+  async function respond(requestId, action, buttons, status){
+    buttons.forEach(button => button.disabled = true);
+    status.textContent = 'Saving your choice…';
+    const client = window.supabase;
+    try {
+      const { data, error } = await client.functions.invoke('respond-notification-permission', {
+        body: { request_id: requestId, action }
+      });
+      if (error || !data?.success) throw error || new Error(data?.error || 'Could not save your choice');
+      closePrompt();
+      window.setTimeout(checkPendingRequest, 600);
+    } catch (error) {
+      console.error('Notification permission response failed:', error);
+      status.textContent = 'Could not save. Please try again.';
+      buttons.forEach(button => button.disabled = false);
+    }
+  }
+
+  function renderPrompt(request){
+    if (document.getElementById('saNotificationPermissionPrompt')) return;
+    activeRequestId = request.id;
+    window.__saNotificationPermissionOpen = true;
+    const overlay = document.createElement('div');
+    overlay.id = 'saNotificationPermissionPrompt';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(0,0,0,.68);box-sizing:border-box;';
+    const card = document.createElement('div');
+    card.style.cssText = 'width:min(100%,420px);padding:22px;border-radius:18px;background:var(--card-bg, var(--surface, #171717));color:var(--text-color, inherit);border:1px solid var(--border-color, rgba(127,127,127,.35));box-shadow:0 18px 60px rgba(0,0,0,.35);font-family:inherit;';
+    const heading = document.createElement('div');
+    heading.textContent = 'Notification request';
+    heading.style.cssText = 'font-size:19px;font-weight:750;margin-bottom:10px;';
+    const intro = document.createElement('p');
+    intro.textContent = 'You have this type of notification turned off. Would you like to receive it?';
+    intro.style.cssText = 'font-size:14px;line-height:1.5;opacity:.82;margin:0 0 9px;';
+    const detail = document.createElement('p');
+    detail.textContent = request.message || 'Someone tried to send you a notification.';
+    detail.style.cssText = 'font-size:14px;line-height:1.5;margin:0 0 18px;';
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:grid;gap:9px;';
+    const makeButton = (label, action, primary) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.style.cssText = `width:100%;padding:12px 14px;border-radius:11px;border:1px solid ${primary ? 'var(--sa-accent,#8a2be2)' : 'var(--border-color,rgba(127,127,127,.4))'};background:${primary ? 'var(--sa-accent,#8a2be2)' : 'transparent'};color:${primary ? '#fff' : 'inherit'};font-weight:700;font-size:14px;cursor:pointer;`;
+      button.addEventListener('click', () => respond(request.id, action, buttons, status));
+      actions.appendChild(button);
+      buttons.push(button);
+    };
+    const buttons = [];
+    const status = document.createElement('div');
+    status.setAttribute('role','status');
+    status.style.cssText = 'min-height:18px;margin-top:11px;text-align:center;font-size:12px;opacity:.8;';
+    makeButton('Allow once', 'allow_once', true);
+    makeButton('Always allow', 'always_allow', false);
+    makeButton('Keep blocked', 'keep_blocked', false);
+    card.append(heading,intro,detail,actions,status);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+  }
+
+  async function checkPendingRequest(){
+    if (checking || activeRequestId || document.hidden || !currentUserId()) return;
+    const client = window.supabase;
+    if (!client) return;
+    checking = true;
+    try {
+      const { data, error } = await client.from('notification_permission_requests')
+        .select('id,category,message,created_at')
+        .eq('user_id', currentUserId())
+        .eq('status', 'pending')
+        .order('created_at', { ascending: true })
+        .limit(1);
+      if (error) throw error;
+      if (data?.length) renderPrompt(data[0]);
+    } catch (error) {
+      console.warn('Could not check notification permission requests:', error);
+    } finally {
+      checking = false;
+    }
+  }
+
+  function start(){
+    if (pollHandle) window.clearInterval(pollHandle);
+    checkPendingRequest();
+    pollHandle = window.setInterval(checkPendingRequest, 20000);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkPendingRequest(); });
+  window.addEventListener('focus', checkPendingRequest);
+  window.addEventListener('online', checkPendingRequest);
+  window.addEventListener('socialapp:session-ready', start);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once:true});
+  else start();
+  // Auth can finish after initial page load; retry briefly until the app session is ready.
+  let authRetries = 0;
+  const authRetry = window.setInterval(() => {
+    if (currentUserId()) { window.clearInterval(authRetry); start(); }
+    else if (++authRetries >= 30) window.clearInterval(authRetry);
+  }, 1000);
+})();
+</script>
 </body>
 </html>
