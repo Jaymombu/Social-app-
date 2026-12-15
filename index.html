@@ -7462,6 +7462,13 @@ async function initAuth() {
 
   try {
     await safeStart();
+    // Initial authenticated startup owns exactly one draft restore. The
+    // autosave installer only binds controls; it must never start recovery.
+    if (currentUser?.id) {
+      void restoreSocialAppPostDraft().catch(draftRestoreError => {
+        console.warn("Could not restore drafts during initial startup:", draftRestoreError);
+      });
+    }
   } catch (startupError) {
     console.error("SocialApp startup failed:", startupError);
   } finally {
@@ -7979,6 +7986,8 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
   }
 
   if (event === "SIGNED_OUT") {
+    // Invalidate every browser-history entry from the account being closed.
+    window.__socialAppResetHistoryBoundary?.();
     window.__socialAppMfaVerifiedForSession = false;
     window.__socialAppMfaVerifiedUserId = null;
     window.__socialAppMfaGatePromise = null;
@@ -8120,11 +8129,22 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
         window.currentChatUser = null;
         // Remove stale secondary screens before rebuilding the authenticated Home.
         // In particular, Settings is a fixed-position screen outside #app and must
+        // A new authenticated session gets a clean browser-history boundary.
+        // Old entries remain in the browser internally but are rejected by the
+        // popstate guard and cannot reopen stale screens.
+        window.__socialAppResetHistoryBoundary?.();
         // not remain stacked above Home after a fresh login.
         window.__socialAppClearTransientScreens?.();
         const appRoot = document.getElementById("app");
         if (appRoot) { appRoot.style.display = "block"; appRoot.style.visibility = "visible"; appRoot.style.opacity = "1"; }
         try { history.replaceState({ appScreen: "app", data: {}, scrollY: 0 }, "", "#app"); } catch (_) {}
+        // Reset the selected top-bar icon immediately, before startApp() begins
+        // its asynchronous Home/feed rendering. This prevents a stale Profile
+        // selection from flashing briefly after a fresh login.
+        window.setActiveTopButton?.("homeBtn");
+        window.updateDefaultNavigation?.("app");
+        const loginTopBar = document.getElementById("topBar");
+        if (loginTopBar) loginTopBar.setAttribute("data-auth-state", "signed-in");
         window.scrollTo(0, 0);
       } catch (navigationResetError) {
         console.warn("Could not reset navigation on fresh login:", navigationResetError);
@@ -8140,17 +8160,20 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
 
       await startApp();
 
+      // Keep Home selected once the fresh authenticated shell is ready.
+      window.setActiveTopButton?.("homeBtn");
+      window.updateDefaultNavigation?.("app");
+
       // attachEvents() may be guarded to run once per document. Reinstall the
       // current composer controls explicitly after every fresh authenticated build.
       installSocialAppDraftAutosave();
 
-      // Rebind draft state to the newly authenticated account. The composer is
-      // recreated by startApp(), so explicitly reload this account's local +
-      // cloud drafts after the new DOM exists. Never carry the previous
-      // account's active draft ID into this session.
+      // Reset account-scoped composer state immediately, then restore drafts
+      // in the background. Draft/network latency must never block navigation
+      // cleanup or hide a screen the user opened while drafts were loading.
       try {
         clearTimeout(socialAppDraftSaveTimer);
-        await socialAppDraftSaveQueue.catch(() => {});
+        socialAppDraftSaveQueue.catch(() => {});
         socialAppActiveDraftId = null;
         socialAppDraftSaveRevision++;
         const draftInputAfterLogin = document.getElementById("postInput");
@@ -8159,14 +8182,15 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
         if (draftMediaAfterLogin) draftMediaAfterLogin.value = "";
         const draftDiscardAfterLogin = document.getElementById("discardPostDraftBtn");
         if (draftDiscardAfterLogin) draftDiscardAfterLogin.style.display = "none";
-        await syncSocialAppDraftCloud();
-        await refreshSocialAppDraftList();
-        await restoreSocialAppPostDraft();
-      } catch (draftRestoreError) {
-        console.warn("Could not restore drafts for the newly logged-in account:", draftRestoreError);
-        setSocialAppDraftStatus("Cloud drafts could not be loaded. Open Drafts to retry; saved copies are being kept.", true);
-        await refreshSocialAppDraftList().catch(() => {});
-        await restoreSocialAppPostDraft().catch(() => {});
+        // Run exactly one background restore. The restore routine performs its
+        // own cloud merge and checks that the user is still on Home before it
+        // touches the composer. Do not refresh/rebuild draft UI from this login
+        // callback: the user may already have navigated to another screen.
+        void restoreSocialAppPostDraft().catch(draftRestoreError => {
+          console.warn("Could not restore drafts for the newly logged-in account:", draftRestoreError);
+        });
+      } catch (draftSetupError) {
+        console.warn("Could not start background draft restoration:", draftSetupError);
       }
 
       // A previous Profile/modal screen can leave the document scroll-locked.
@@ -8193,11 +8217,21 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
           appRootAfterLogin.style.setProperty("pointer-events", "auto", "important");
           appRootAfterLogin.style.setProperty("touch-action", "pan-y", "important");
         }
-        document.querySelectorAll("#profileSettingsScreen, #profileScreen, #chatScreen, #inboxScreen, #notificationsScreen, #searchScreen, #commentsScreen, #mediaViewer, #accountSecuritySettingsScreen, #socialAppPremiumScreen").forEach(el => {
-          el.style.setProperty("display", "none", "important");
-          el.style.setProperty("pointer-events", "none", "important");
-        });
-        document.querySelectorAll("#storyViewer.active").forEach(el => el.classList.remove("active"));
+        // Only clear stale overlays if the user is STILL on the Home root.
+        // startApp() is asynchronous: the user may open Profile, Chats,
+        // Notifications, Search, or another screen while it is finishing.
+        // An unconditional second cleanup here used to hide that newly opened
+        // screen, producing the blank-page symptom after login.
+        const navigationStillOnHome =
+          !window.appNavigation?.current?.screen ||
+          window.appNavigation.current.screen === "app";
+        if (navigationStillOnHome) {
+          document.querySelectorAll("#profileSettingsScreen, #profileScreen, #chatScreen, #inboxScreen, #notificationsScreen, #searchScreen, #commentsScreen, #mediaViewer, #accountSecuritySettingsScreen, #socialAppPremiumScreen").forEach(el => {
+            el.style.setProperty("display", "none", "important");
+            el.style.setProperty("pointer-events", "none", "important");
+          });
+          document.querySelectorAll("#storyViewer.active").forEach(el => el.classList.remove("active"));
+        }
       } catch (interactionResetError) {
         console.warn("Could not restore page interaction after login:", interactionResetError);
       }
@@ -12162,20 +12196,22 @@ function scheduleSocialAppPostDraftSave() {
   socialAppDraftSaveTimer = setTimeout(() => { saveSocialAppPostDraft().catch(() => {}); }, 500);
 }
 
-async function loadSocialAppDraftIntoComposer(draftId, keepDraftListOpen = false, expectedUserId = null) {
+async function loadSocialAppDraftIntoComposer(draftId, keepDraftListOpen = false, expectedUserId = null, focusComposer = true, shouldApply = null) {
   const authResult = await supabase.auth.getUser();
   if (authResult.error) throw authResult.error;
   const userId = String(authResult.data?.user?.id || "");
   if (!userId || (expectedUserId && String(expectedUserId) !== userId)) return;
   const draft=await readSocialAppDraft(userId,draftId);
-  if (!draft) return;
+  if (!draft || (typeof shouldApply === "function" && !shouldApply())) return;
   const verifyResult = await supabase.auth.getUser();
   if (verifyResult.error) throw verifyResult.error;
   if (String(verifyResult.data?.user?.id || "") !== userId) return;
   const sessionResult = await supabase.auth.getSession();
   if (sessionResult.error) throw sessionResult.error;
-  session = sessionResult.data.session;
-  currentUser = session?.user || null;
+  if (typeof shouldApply === "function" && !shouldApply()) return;
+  if (String(sessionResult.data?.session?.user?.id || "") !== userId) return;
+  // Do not overwrite the app's live auth globals during an asynchronous draft
+  // restore; auth-state handling owns those values.
   socialAppActiveDraftId=draft.id;
   const input=document.getElementById("postInput"), mediaInput=document.getElementById("mediaInput");
   const premiumChoice=document.getElementById("postVisibilityPremium");
@@ -12195,7 +12231,7 @@ async function loadSocialAppDraftIntoComposer(draftId, keepDraftListOpen = false
   socialAppDraftListOpen=keepDraftListOpen === true; await refreshSocialAppDraftList();
   // Keep the composer action visible after asynchronous list/cloud UI updates.
   if(discard) { discard.hidden=false; discard.style.display="inline-flex"; }
-  input.focus();
+  if (focusComposer) input.focus();
 }
 
 async function restoreSocialAppPostDraft() {
@@ -12213,27 +12249,29 @@ async function restoreSocialAppPostDraft() {
     return socialAppDraftRestorePromise;
   }
   socialAppDraftRestoreUserId = userId;
+  const restoreStartedOnHome = () => {
+    const currentScreen = window.appNavigation?.current?.screen;
+    return !currentScreen || currentScreen === "app";
+  };
   socialAppDraftRestorePromise = (async () => {
     try {
-      session = authSession;
-      currentUser = authSession.user;
-      // Merge the account's local and cloud copies before selecting a draft.
+      // Merge local/cloud copies without changing navigation or auth globals.
       await syncSocialAppDraftCloud();
       const verify = await supabase.auth.getUser();
       if (verify.error) throw verify.error;
-      if (String(verify.data?.user?.id || "") !== userId) return;
+      if (String(verify.data?.user?.id || "") !== userId || !restoreStartedOnHome()) return;
       const rows=await listSocialAppDrafts(userId);
+      if (!restoreStartedOnHome() || String(session?.user?.id || currentUser?.id || userId) !== userId) return;
       if (!rows.length) {
         setSocialAppDraftStatus("No saved drafts yet");
-        await refreshSocialAppDraftList();
         return;
       }
       rows.sort((a,b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
-      await loadSocialAppDraftIntoComposer(rows[0].id, false, userId);
-      setSocialAppDraftStatus(`Restored latest draft · ${rows.length} saved`);
+      await loadSocialAppDraftIntoComposer(rows[0].id, false, userId, false, restoreStartedOnHome);
+      if (restoreStartedOnHome()) setSocialAppDraftStatus(`Restored latest draft · ${rows.length} saved`);
     } catch(error) {
       console.warn("SocialApp draft restore failed:",error);
-      setSocialAppDraftStatus("Could not restore saved drafts. Your saved copies are being kept; tap Drafts to retry.",true);
+      if (restoreStartedOnHome()) setSocialAppDraftStatus("Could not restore saved drafts. Your saved copies are being kept; tap Drafts to retry.",true);
       throw error;
     }
   })();
@@ -12372,19 +12410,10 @@ function installSocialAppDraftAutosave() {
     } catch(error) { console.warn("SocialApp draft discard failed:",error); setSocialAppDraftStatus("Could not discard this draft",true); }
     });
   }
-  (async () => {
-    try {
-      await syncSocialAppDraftCloud();
-      await refreshSocialAppDraftList();
-      await restoreSocialAppPostDraft();
-    } catch(error) {
-      console.warn("SocialApp cloud draft recovery pending:", error);
-      await refreshSocialAppDraftList().catch(() => {});
-      setSocialAppDraftStatus("Cloud drafts could not be loaded. Open Drafts to retry; saved cloud copies are being kept.", true);
-      // Still restore any device-local copies if cloud access is temporarily down.
-      await restoreSocialAppPostDraft().catch(() => {});
-    }
-  })();
+  // Deliberately no cloud sync or automatic restore here. This function can
+  // be called by both startApp() and the post-login handler; starting recovery
+  // from the installer created competing restore cycles. Initial auth and
+  // fresh login now each start one background restore from their own owner.
 }
 
 async function createPostInternal() {
@@ -38378,6 +38407,14 @@ window.openProfileSettings = async function (addHistory = true) {
                     </button>
                 </div>
 
+                <!-- NOTIFICATION CONTROLS -->
+                <div style="font-size:13px;color:#888;font-weight:700;margin:24px 4px 10px;text-transform:uppercase;">Notifications</div>
+                <div style="background:#111;border-radius:14px;overflow:hidden;border:1px solid #1d1d1d;">
+                    <button type="button" id="settingsNotificationPreferencesBtn" style="width:100%;min-height:58px;padding:0 16px;border:0;background:#111;color:#fff;display:flex;align-items:center;text-align:left;font-size:16px;cursor:pointer;">
+                        <span style="font-size:21px;width:36px;">🔔</span><span style="flex:1;">Notification controls</span><span style="color:#777;font-size:22px;">›</span>
+                    </button>
+                </div>
+
                 <!-- ACTIVITY -->
                 <div style="
                     font-size:13px;
@@ -38718,6 +38755,12 @@ window.openProfileSettings = async function (addHistory = true) {
     if (securityBtn) securityBtn.onclick = () => window.openAccountSecuritySettings(true);
 
     // -------------------------------------------------
+    // ADVANCED NOTIFICATION CONTROLS
+    // -------------------------------------------------
+    const notificationPreferencesBtn = document.getElementById("settingsNotificationPreferencesBtn");
+    if (notificationPreferencesBtn) notificationPreferencesBtn.onclick = () => window.openNotificationPreferences();
+
+    // -------------------------------------------------
     // FOLLOW REQUESTS
     // -------------------------------------------------
 
@@ -38819,6 +38862,161 @@ window.openProfileSettings = async function (addHistory = true) {
 
     console.log("✅ PROFILE SETTINGS OPEN");
 };
+
+// =====================================================
+// SETTINGS → ADVANCED NOTIFICATION CONTROLS
+// =====================================================
+(function installNotificationPreferencesUI(){
+  if (window.__saNotificationPreferencesUI) return;
+  window.__saNotificationPreferencesUI = true;
+  const defaults = {
+    likes_enabled:true, comments_enabled:true, follows_enabled:true,
+    messages_enabled:true, stories_enabled:true, other_enabled:true,
+    quiet_hours_enabled:false, quiet_hours_start:'22:00', quiet_hours_end:'07:00',
+    schedule_enabled:false, schedule_start:'08:00', schedule_end:'22:00',
+    schedule_days:[0,1,2,3,4,5,6],
+    timezone:(Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Nairobi')
+  };
+  const escapeText = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  window.openNotificationPreferences = async function(){
+    const client = window.supabase;
+    const userId = window.currentUser?.id || window.session?.user?.id || (typeof session !== 'undefined' ? session?.user?.id : null);
+    if (!client || !userId) { alert('Please sign in again to manage notification preferences.'); return; }
+    let row = {...defaults};
+    const {data,error} = await client.from('notification_preferences').select('*').eq('user_id',userId).maybeSingle();
+    if (error) { alert('Could not load notification preferences. Please try again.'); console.error(error); return; }
+    row = {...row,...(data||{})};
+    const existing = document.getElementById('saNotificationPreferencesScreen');
+    if (existing) return true;
+    // Give this full-screen panel its own browser-history entry so Android
+    // Back and desktop browser Back close the panel before leaving SocialApp.
+    const previousHistoryState = history.state && typeof history.state === 'object'
+      ? { ...history.state } : {};
+    const notificationHistoryState = {
+      ...previousHistoryState,
+      __saNotificationPreferences: true,
+      __saNotificationPreferencesReturn: previousHistoryState
+    };
+    try {
+      history.pushState(notificationHistoryState, '', location.href);
+      window.__saNotificationPreferencesOpen = true;
+    } catch (historyError) {
+      console.warn('Notification controls history entry could not be added:', historyError);
+      window.__saNotificationPreferencesOpen = false;
+    }
+    const panel = document.createElement('div'); panel.id='saNotificationPreferencesScreen';
+    panel.style.cssText='position:fixed;inset:0;z-index:1000005;background:#090909;color:#fff;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 0 32px;box-sizing:border-box;font-family:inherit;';
+    // Follow the user's global Appearance & Display theme, accent, density and card shape.
+    if (!document.getElementById('saNotificationPreferencesThemeStyle')) {
+      const themeStyle = document.createElement('style');
+      themeStyle.id = 'saNotificationPreferencesThemeStyle';
+      themeStyle.textContent = `
+        body.dark #saNotificationPreferencesScreen { background:#090909 !important; color:#f5f5f5 !important; }
+        body:not(.dark) #saNotificationPreferencesScreen { background:#f5f5f7 !important; color:#171717 !important; }
+        #saNotificationPreferencesScreen header { background:var(--np-surface, #090909) !important; border-color:var(--np-border,#292929) !important; }
+        body.dark #saNotificationPreferencesScreen { --np-surface:#090909; --np-card:#151515; --np-border:#303030; --np-muted:#aaa; --np-heading:#d2b2f0; --np-input:#202020; --np-input-text:#fff; }
+        body:not(.dark) #saNotificationPreferencesScreen { --np-surface:#fff; --np-card:#fff; --np-border:#dedee3; --np-muted:#62626b; --np-heading:var(--sa-accent,#7136b5); --np-input:#f2f2f5; --np-input-text:#171717; }
+        #saNotificationPreferencesScreen main p { color:var(--np-muted) !important; }
+        #saNotificationPreferencesScreen h3 { color:var(--np-heading) !important; }
+        #saNotificationPreferencesScreen section { background:var(--np-card) !important; border-color:var(--np-border) !important; }
+        #saNotificationPreferencesScreen section label,
+        #saNotificationPreferencesScreen section > div { border-color:var(--np-border) !important; }
+        #saNotificationPreferencesScreen small,
+        #saNotificationPreferencesScreen section > div[style*="color:#aaa"] { color:var(--np-muted) !important; }
+        #saNotificationPreferencesScreen input[type="time"] { background:var(--np-input) !important; color:var(--np-input-text) !important; border-color:var(--np-border) !important; color-scheme:inherit; }
+        #saNotificationPreferencesScreen input[type="checkbox"] { accent-color:var(--sa-accent,#8a2be2) !important; }
+        #saNotificationPreferencesScreen #saNotifPrefsBack { background:var(--np-card) !important; color:inherit !important; border:1px solid var(--np-border) !important; }
+        #saNotificationPreferencesScreen #saNotifPrefsSave { background:var(--sa-accent,#8a2be2) !important; color:#fff !important; }
+        #saNotificationPreferencesScreen #saNotifPrefsStatus { color:var(--sa-accent,#8a2be2) !important; }
+        body[data-sa-density="compact"] #saNotificationPreferencesScreen section label { padding-top:9px !important; padding-bottom:9px !important; }
+        body[data-sa-density="compact"] #saNotificationPreferencesScreen main { padding-top:11px !important; }
+        body[data-sa-card-style="square"] #saNotificationPreferencesScreen section { border-radius:4px !important; }
+      `;
+      document.head.appendChild(themeStyle);
+    }
+    panel.style.colorScheme = document.body.classList.contains('dark') ? 'dark' : 'light';
+
+    const toggle = (key,label,description) => `<label style="display:flex;gap:12px;align-items:center;padding:14px 15px;border-bottom:1px solid #242424;cursor:pointer"><span style="flex:1"><strong>${label}</strong><small style="display:block;color:#aaa;margin-top:3px">${description}</small></span><input data-pref="${key}" type="checkbox" ${row[key]?'checked':''} style="width:22px;height:22px;accent-color:#8a2be2"></label>`;
+    const time = (key,label) => `<label style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 15px;border-bottom:1px solid #242424">${label}<input data-pref="${key}" type="time" value="${escapeText(row[key]||'22:00')}" style="background:#202020;color:#fff;border:1px solid #444;border-radius:8px;padding:8px"></label>`;
+    const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((name,i)=>`<label style="display:flex;align-items:center;gap:5px;font-size:13px"><input data-day="${i}" type="checkbox" ${(row.schedule_days||[]).map(Number).includes(i)?'checked':''} style="accent-color:#8a2be2">${name}</label>`).join('');
+    panel.innerHTML = `
+      <header style="position:sticky;top:0;z-index:2;background:#090909;border-bottom:1px solid #292929;display:flex;align-items:center;gap:12px;padding:10px 14px;height:58px;box-sizing:border-box">
+        <button id="saNotifPrefsBack" type="button" style="border:0;border-radius:50%;width:40px;height:40px;background:#222;color:#fff;font-size:23px">←</button>
+        <strong style="font-size:18px">Notification controls</strong>
+      </header>
+      <main style="max-width:680px;margin:auto;padding:16px 14px">
+        <p style="color:#bbb;font-size:13px;line-height:1.5;margin:0 0 18px">Choose which push notifications SocialApp sends to your devices. These settings do not remove notifications from your in-app Notifications list.</p>
+        <h3 style="font-size:14px;color:#c9a7e8;margin:18px 3px 8px">Notification types</h3>
+        <section style="border:1px solid #292929;border-radius:14px;overflow:hidden;background:#111">
+          ${toggle('likes_enabled','Likes','When someone likes your posts')}
+          ${toggle('comments_enabled','Comments and replies','Comments, replies and comment reactions')}
+          ${toggle('follows_enabled','Follows','New followers and follow requests')}
+          ${toggle('messages_enabled','Messages','New messages and message reactions')}
+          ${toggle('stories_enabled','Stories','Story replies and reactions')}
+          ${toggle('other_enabled','Other notifications','Other general SocialApp notifications')}
+        </section>
+        <h3 style="font-size:14px;color:#c9a7e8;margin:22px 3px 8px">Quiet hours</h3>
+        <section style="border:1px solid #292929;border-radius:14px;overflow:hidden;background:#111">
+          ${toggle('quiet_hours_enabled','Enable quiet hours','Pause push notifications during these hours')}
+          ${time('quiet_hours_start','Start quiet hours')}${time('quiet_hours_end','End quiet hours')}
+        </section>
+        <h3 style="font-size:14px;color:#c9a7e8;margin:22px 3px 8px">Delivery schedule</h3>
+        <section style="border:1px solid #292929;border-radius:14px;overflow:hidden;background:#111">
+          ${toggle('schedule_enabled','Use a delivery schedule','Only send non-security push notifications in this time window')}
+          ${time('schedule_start','Allow notifications from')}${time('schedule_end','Allow notifications until')}
+          <div style="padding:13px 15px;border-bottom:1px solid #242424"><strong style="font-size:14px">Days</strong><div style="display:flex;justify-content:space-between;gap:7px;flex-wrap:wrap;margin-top:12px">${days}</div></div>
+          <div style="padding:12px 15px;color:#aaa;font-size:12px">Time zone: ${escapeText(row.timezone||defaults.timezone)}</div>
+        </section>
+        <p style="color:#999;font-size:12px;line-height:1.5">Security sign-in alerts are always delivered immediately, even during quiet hours or outside your schedule.</p>
+        <button id="saNotifPrefsSave" type="button" style="width:100%;margin-top:14px;padding:14px;border:0;border-radius:12px;background:#8a2be2;color:#fff;font-weight:700;font-size:16px">Save notification settings</button>
+        <div id="saNotifPrefsStatus" role="status" style="min-height:22px;text-align:center;color:#bda0d9;font-size:13px;margin-top:10px"></div>
+      </main>`;
+    document.body.appendChild(panel);
+    const syncNotificationPreferencesTheme = () => {
+      panel.style.colorScheme = document.body.classList.contains('dark') ? 'dark' : 'light';
+    };
+    const themeObserver = new MutationObserver(syncNotificationPreferencesTheme);
+    themeObserver.observe(document.body, {attributes:true, attributeFilter:['class','data-sa-density','data-sa-card-style']});
+    let panelClosed = false;
+    const closeNow = () => {
+      if (panelClosed) return;
+      panelClosed = true;
+      themeObserver.disconnect();
+      document.removeEventListener('keydown', onNotificationPreferencesKeydown, true);
+      panel.remove();
+      window.__saNotificationPreferencesOpen = false;
+    };
+    const closeThroughHistory = () => {
+      if (panelClosed) return;
+      if (history.state?.__saNotificationPreferences === true) {
+        history.back();
+      } else {
+        closeNow();
+      }
+    };
+    const onNotificationPreferencesKeydown = event => {
+      if (event.key !== 'Escape' || panelClosed) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeThroughHistory();
+    };
+    panel.__saCloseNow = closeNow;
+    document.addEventListener('keydown', onNotificationPreferencesKeydown, true);
+    panel.querySelector('#saNotifPrefsBack').onclick=closeThroughHistory;
+    panel.querySelector('#saNotifPrefsSave').onclick=async()=>{
+      const saveButton=panel.querySelector('#saNotifPrefsSave'),status=panel.querySelector('#saNotifPrefsStatus');
+      const values={user_id:userId,timezone:row.timezone||defaults.timezone,updated_at:new Date().toISOString()};
+      panel.querySelectorAll('[data-pref]').forEach(el=>{values[el.dataset.pref]=el.type==='checkbox'?el.checked:el.value;});
+      values.schedule_days=[...panel.querySelectorAll('[data-day]:checked')].map(el=>Number(el.dataset.day));
+      if(values.schedule_enabled && !values.schedule_days.length){status.textContent='Select at least one delivery day.';return;}
+      saveButton.disabled=true;saveButton.textContent='Saving…';status.textContent='';
+      const result=await client.from('notification_preferences').upsert(values,{onConflict:'user_id'});
+      saveButton.disabled=false;saveButton.textContent='Save notification settings';
+      if(result.error){status.textContent='Could not save settings. Please try again.';console.error(result.error);return;}
+      status.textContent='Your notification settings have been saved.';
+    };
+  };
+})();
 
 // =====================================================
 // SETTINGS → MY PROFILE
@@ -40604,10 +40802,33 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
     ["app","profileScreen","searchScreen","notificationsScreen","inboxScreen","chatScreen","commentsScreen","profileSettingsScreen","editProfileScreen","languageSettingsScreen","privacySettingsScreen","followRequestsScreen","savedPostsScreen","subscriptionHistorySettingsScreen"].forEach(id=>{const el=document.getElementById(id);if(el&&el!==screen)el.style.display="none";});
     document.body.style.overflow="hidden";
     if (typeof window.hideTopBar === "function") window.hideTopBar();
-    if (typeof window.navigateToScreen === "function") window.navigateToScreen(screenId,{userId:uid,returnScreen:"profileSettingsScreen"},addHistory);
+    // Account Security can be opened either from Settings or directly from a
+    // new-device sign-in notification. Preserve the real source screen rather
+    // than always forcing the Settings screen as the Back destination.
+    const securityReturnScreen =
+      window.appNavigation?.current?.screen === "notificationsScreen" ||
+      history.state?.appScreen === "notificationsScreen"
+        ? "notificationsScreen"
+        : "profileSettingsScreen";
+    const securityReturnScrollY = securityReturnScreen === "notificationsScreen"
+      ? Number(document.getElementById("notificationsList")?.scrollTop ||
+          window.appNavigation?.current?.scrollY || history.state?.scrollY || 0)
+      : 0;
+    if (typeof window.navigateToScreen === "function") window.navigateToScreen(
+      screenId,
+      { userId: uid, returnScreen: securityReturnScreen, returnScrollY: securityReturnScrollY },
+      addHistory
+    );
     screen.innerHTML = `<div data-account-security-surface style="min-height:100%;padding-bottom:30px;background:#000;color:#fff;font-family:Arial,sans-serif;box-sizing:border-box"><div data-account-security-header style="height:58px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #222;position:sticky;top:0;background:#000;z-index:2"><button id="accountSecurityBack" style="width:42px;height:42px;border:0;border-radius:50%;background:#151515;color:#fff;font-size:24px">←</button><div style="flex:1;text-align:center;font-size:19px;font-weight:700;margin-right:42px">Account Security</div></div><div style="padding:18px 14px"><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:16px">Review active sign-in sessions, including detected device names and approximate IP-based locations. To estimate a city or region, each session IP is looked up by an external geolocation service. Locations may be imprecise, especially on mobile networks or VPNs.</div><section style="padding:15px;margin:0 0 20px;background:#101010;border:1px solid #292929;border-radius:13px"><div style="font-size:16px;font-weight:800;margin-bottom:7px">Two-factor authentication</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:12px">Add an authenticator app as a second sign-in step. Once enabled, SocialApp will require a current six-digit code before opening your account.</div><div id="accountSecurityMfaStatus" style="font-size:13px;color:#bbb;margin-bottom:12px">Checking authenticator status…</div><div id="accountSecurityMfaFactors" style="margin:10px 0 14px;padding:10px;border:1px solid #333;border-radius:9px;background:#090909"><div style="font-size:13px;font-weight:700;margin-bottom:7px">Registered authentication factors</div><div id="accountSecurityMfaFactorList" style="font-size:12px;color:#aaa">Loading factor details…</div><button id="accountSecurityMfaFactorRefresh" type="button" style="margin-top:10px;padding:8px 11px;border:1px solid #555;border-radius:8px;background:#171717;color:#fff;font-weight:700">Refresh factor list</button></div><button id="accountSecurityMfaEnable" type="button" style="padding:11px 14px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Set up authenticator</button><div id="accountSecurityMfaSetup" style="display:none;margin-top:14px"><div style="font-size:13px;color:#ddd;line-height:1.5;margin-bottom:10px">Scan this QR code with your authenticator app. If you cannot scan it, enter the setup key manually.</div><img id="accountSecurityMfaQr" alt="Authenticator setup QR code" style="display:none;width:190px;height:190px;max-width:100%;background:#fff;padding:8px;border-radius:8px;object-fit:contain"><div style="font-size:12px;color:#aaa;margin:12px 0 5px">Manual setup key</div><code id="accountSecurityMfaSecret" tabindex="0" style="display:block;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;padding:10px;background:#080808;border:1px solid #333;border-radius:8px;color:#e6d7ff;font-size:13px"></code><button id="accountSecurityMfaCopy" type="button" style="width:100%;margin-top:8px;padding:11px;border:1px solid #6d42a5;border-radius:9px;background:#21142f;color:#ead8ff;font-weight:800">Copy setup key</button><label for="accountSecurityMfaCode" style="display:block;font-size:13px;color:#ccc;margin:14px 0 7px">Enter the six-digit code from your authenticator app</label><input id="accountSecurityMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="width:100%;box-sizing:border-box;padding:13px;border:1px solid #444;border-radius:9px;background:#080808;color:#fff;font-size:18px;letter-spacing:5px"><button id="accountSecurityMfaVerify" type="button" style="width:100%;margin-top:10px;padding:12px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Verify and enable 2FA</button><button id="accountSecurityMfaCancel" type="button" style="width:100%;margin-top:8px;padding:11px;border:1px solid #555;border-radius:9px;background:#171717;color:#ddd;font-weight:700">Cancel setup</button></div><button id="accountSecurityMfaDisable" type="button" style="display:none;margin-top:10px;padding:10px 13px;border:1px solid #7f3030;border-radius:9px;background:#211010;color:#ffb4ab;font-weight:700">Turn off 2FA</button><div id="accountSecurityMfaMessage" role="status" style="font-size:12px;color:#aaa;margin-top:10px"></div></section><div id="accountSecuritySessionStatus" style="padding:12px;color:#aaa">Loading active sessions…</div><div id="accountSecuritySessionList"></div><button id="accountSecurityRefresh" style="margin-top:14px;padding:12px 15px;border:1px solid #444;border-radius:10px;background:#151515;color:#fff;font-weight:700">Refresh sessions</button><div style="height:1px;background:#292929;margin:22px 0"></div><div style="font-size:16px;font-weight:700;margin-bottom:8px">Sign out other devices</div><div style="font-size:13px;color:#aaa;line-height:1.6;margin-bottom:14px">This revokes your other active sessions. This device stays signed in. Other devices may need to sign in again.</div><button id="accountSecuritySignOutOthers" style="width:100%;padding:13px;border:0;border-radius:10px;background:#b42318;color:#fff;font-weight:800">Sign out all other devices</button><div style="font-size:12px;color:#888;line-height:1.5;margin-top:12px">You can also sign out a single device using the Sign out button on its session card.</div></div></div>`;
     let securityBackInProgress = false;
-    const back = async (fromHistory = false) => {
+    // Keep the source captured when Account Security was opened. Do not read
+    // appNavigation.current on Back: the global popstate controller may already
+    // have changed it to Settings while processing the same event.
+    const securityReturnTarget = {
+      screen: securityReturnScreen,
+      scrollY: Number(securityReturnScrollY) || 0
+    };
+    const back = async () => {
       if (securityBackInProgress || screen.style.display === "none") return;
       securityBackInProgress = true;
       const backButton = screen.querySelector("#accountSecurityBack");
@@ -40620,24 +40841,52 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
       }
       screen.style.display = "none";
       document.body.style.overflow = "";
-      window.openProfileSettings(false);
+      const returnScreen = securityReturnTarget.screen;
+      const returnScroll = securityReturnTarget.scrollY;
+      // Re-anchor the current browser entry to the intended parent before
+      // rendering it. This avoids the generic Back controller replaying an
+      // older Settings entry after the notification destination is restored.
+      const parentState = {
+        ...(history.state && typeof history.state === "object" ? history.state : {}),
+        appScreen: returnScreen,
+        data: {},
+        scrollY: returnScroll,
+        __socialAppHistoryEpoch: window.__socialAppHistoryEpoch
+      };
+      try { history.replaceState(parentState, "", "#" + returnScreen); } catch (_) {}
+      if (window.appNavigation) {
+        window.appNavigation.current = {
+          screen: returnScreen,
+          data: {},
+          scrollY: returnScroll,
+          timestamp: Date.now()
+        };
+      }
+      if (returnScreen === "notificationsScreen" && typeof window.openNotifications === "function") {
+        await window.openNotifications(false);
+        requestAnimationFrame(() => {
+          const list = document.getElementById("notificationsList");
+          if (list) {
+            list.scrollTop = returnScroll;
+            requestAnimationFrame(() => { list.scrollTop = returnScroll; });
+          }
+        });
+      } else if (typeof window.openProfileSettings === "function") {
+        await window.openProfileSettings(false);
+      }
       securityBackInProgress = false;
     };
-    // Arrow button first consumes the Account Security history entry. If the
-    // WebView/browser has no usable entry, fall back to a direct Settings restore.
-    screen.querySelector("#accountSecurityBack")?.addEventListener("click", () => {
-      if (history.state?.appScreen === screenId || window.appNavigation?.current?.screen === screenId) {
-        history.back();
-        setTimeout(() => { if (screen.style.display !== "none") back(true); }, 350);
-      } else {
-        back(false);
-      }
-    });
-    // Android WebView Back and desktop/browser Back both surface as popstate.
-    // Capture it while Account Security is visible and restore Settings directly.
+    // Use the captured source directly; do not consume a possibly stale browser
+    // entry and then allow the global navigation listener to restore Settings.
+    screen.querySelector("#accountSecurityBack")?.addEventListener("click", () => back());
+    // Android WebView Back and browser Back both emit popstate. Stop the event
+    // before the global controller sees it, then restore the captured source.
     if (screen.__securityPopstateHandler) window.removeEventListener("popstate", screen.__securityPopstateHandler, true);
-    screen.__securityPopstateHandler = () => {
-      if (screen.style.display !== "none") back(true);
+    screen.__securityPopstateHandler = (event) => {
+      if (screen.style.display === "none") return;
+      event?.stopImmediatePropagation?.();
+      event?.stopPropagation?.();
+      back();
     };
     window.addEventListener("popstate", screen.__securityPopstateHandler, true);
     // Keyboard equivalents: Escape, Alt+Left, BrowserBack/GoBack, and Backspace
@@ -40652,7 +40901,7 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
       event.preventDefault();
       event.stopPropagation();
       if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
-      back(false);
+      back();
     };
     document.addEventListener("keydown", screen.__securityEscapeHandler, true);
 
@@ -51465,10 +51714,66 @@ window.unlockBackground = function () {
 
 
 // =====================================================
-// FORCE TOP BAR VISIBLE
+// CENTRAL TOP-BAR VISIBILITY POLICY
+// Profile, Notifications, Settings, Chat and Story/full-screen
+// media views must not display the main top bar.
+// =====================================================
+window.__socialAppTopBarHiddenScreens = new Set([
+  "profileScreen",
+  "notificationsScreen",
+  "profileSettingsScreen",
+  "editProfileScreen",
+  "languageSettingsScreen",
+  "privacySettingsScreen",
+  "accountSecuritySettingsScreen",
+  "appAppearanceSettingsScreen",
+  "followRequestsScreen",
+  "savedPostsScreen",
+  "subscriptionHistorySettingsScreen",
+  "chatScreen",
+  "storyViewer",
+  "mediaViewer",
+  "commentsScreen"
+]);
+
+window.shouldHideSocialAppTopBar = function(screenId) {
+  if (!screenId) return false;
+  return window.__socialAppTopBarHiddenScreens.has(screenId) ||
+    /SettingsScreen$/.test(screenId);
+};
+
+window.applySocialAppTopBarVisibility = function(screenId) {
+  if (window.shouldHideSocialAppTopBar(screenId)) {
+    window.hideTopBar?.();
+  } else {
+    window.restoreTopBar?.();
+  }
+};
+
+// =====================================================
+// FORCE TOP BAR VISIBLE (subject to the central screen policy)
 // =====================================================
 
 window.restoreTopBar = function () {
+  const screenIds = [
+    "storyViewer", "mediaViewer", "chatScreen", "commentsScreen",
+    "profileScreen", "notificationsScreen", "profileSettingsScreen",
+    "editProfileScreen", "languageSettingsScreen", "privacySettingsScreen",
+    "accountSecuritySettingsScreen", "appAppearanceSettingsScreen",
+    "followRequestsScreen", "savedPostsScreen",
+    "subscriptionHistorySettingsScreen", "inboxScreen", "searchScreen", "app"
+  ];
+  const currentlyVisible = screenIds.map(id => document.getElementById(id)).find(el => {
+    if (!el) return false;
+    const cs = getComputedStyle(el);
+    return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+  });
+  const activeId = currentlyVisible?.id || window.appNavigation?.current?.screen || "app";
+  if (window.shouldHideSocialAppTopBar(activeId)) {
+    window.hideTopBar?.();
+    return;
+  }
+
 
   const topBar =
     document.getElementById("topBar");
@@ -54236,29 +54541,110 @@ window.openNotification = async function(id) {
   if (error || !data) return;
 
   // =====================================================
-  // MARK AS READ
+  // NOTIFICATION-OPEN RETURN ANCHOR
+  // Ensure the active browser-history entry represents the Notifications
+  // list before opening any destination. The destination opener can then
+  // push its own entry, so Android/browser Back returns to this exact list
+  // rather than Home or a stale screen. This replaces (never duplicates)
+  // the current entry and preserves the auth-session history epoch.
   // =====================================================
+  const notificationList = document.getElementById("notificationsList");
+  const notificationParentData = {
+    userId: window.currentUser?.id || currentUser?.id || null,
+    source: "notificationList"
+  };
+  const notificationParentScroll = Number(
+    notificationList?.scrollTop ||
+    (window.appNavigation?.current?.screen === "notificationsScreen"
+      ? window.appNavigation.current.scrollY
+      : history.state?.scrollY) ||
+    0
+  );
+  const notificationParentState = {
+    ...(history.state && typeof history.state === "object" ? history.state : {}),
+    appScreen: "notificationsScreen",
+    data: notificationParentData,
+    scrollY: notificationParentScroll,
+    __socialAppHistoryEpoch: window.__socialAppHistoryEpoch
+  };
+  try {
+    history.replaceState(notificationParentState, "", "#notificationsScreen");
+  } catch (historyAnchorError) {
+    console.warn("Could not anchor notification return history:", historyAnchorError);
+  }
+  if (window.appNavigation) {
+    window.appNavigation.current = {
+      screen: "notificationsScreen",
+      data: notificationParentData,
+      scrollY: notificationParentScroll,
+      timestamp: Date.now()
+    };
+  }
 
-  await supabase
-    .from("notifications")
-    .update({
-      read: true
-    })
-    .eq("id", id);
+  // One shared return anchor for every notification type. The destination
+  // screen is recorded by the central navigation controller below, so Back
+  // can restore Notifications even if a destination-specific opener leaves
+  // an older Settings/Home entry underneath it.
+  window.__socialAppNotificationReturn = {
+    active: true,
+    destinationScreen: null,
+    parentData: { ...notificationParentData },
+    scrollY: notificationParentScroll,
+    notificationId: String(id),
+    createdAt: Date.now()
+  };
 
   // =====================================================
-  // UPDATE CACHE
+  // MARK AS READ IMMEDIATELY (OPTIMISTIC UI)
+  // Update the in-memory cache, visible notification row and badge before
+  // waiting for the Supabase round-trip. This also ensures the preserved
+  // Notifications DOM is already marked read when Back returns to the list.
   // =====================================================
 
   const item = notificationCache.find(
-    n => n.id === id
+    n => String(n.id) === String(id)
   );
+  const wasUnread = !!item && item.read !== true;
 
-  if (item) {
-    item.read = true;
+  if (item) item.read = true;
+
+  const notificationRow = document.querySelector(
+    `[data-notification-id="${CSS.escape(String(id))}"]`
+  );
+  if (notificationRow) {
+    notificationRow.style.background = "#151515";
+    notificationRow.querySelectorAll(".notification-unread-dot").forEach(dot => dot.remove());
   }
 
-  loadUnreadCount();
+  if (wasUnread) {
+    unreadCount = Math.max(0, Number(unreadCount || 0) - 1);
+    updateNotifBadge();
+  }
+
+  const { error: markReadError } = await supabase
+    .from("notifications")
+    .update({ read: true })
+    .eq("id", id);
+
+  if (markReadError) {
+    console.warn("Could not persist notification read status:", markReadError);
+    // Keep the UI honest if the server rejected the update.
+    if (item && wasUnread) item.read = false;
+    if (notificationRow && wasUnread) {
+      notificationRow.style.background = "rgba(24,119,242,0.07)";
+      const timeLine = notificationRow.querySelector("[data-notification-time]");
+      if (timeLine && !timeLine.querySelector(".notification-unread-dot")) {
+        const dot = document.createElement("span");
+        dot.className = "notification-unread-dot";
+        dot.style.cssText = "width:9px;height:9px;min-width:9px;border-radius:50%;background:#1877f2;display:inline-block;margin-left:8px";
+        timeLine.appendChild(dot);
+      }
+    }
+    if (wasUnread) {
+      unreadCount = Number(unreadCount || 0) + 1;
+      updateNotifBadge();
+    }
+  }
 
   // =====================================================
   // CAPTURE NOTIFICATIONS AS THE EXACT STORY RETURN TARGET
@@ -54391,9 +54777,22 @@ window.openNotification = async function(id) {
 
       openedLikedPostFromNotification = true;
 
-      openExactPostFromNotification(
-        data.post_id
-      );
+      // A liked post is shown in the main feed rather than a dedicated
+      // screen. Give that destination its own history entry so Android Back
+      // returns to Notifications instead of skipping to the older screen.
+      if (typeof window.navigateToScreen === "function" &&
+          window.appNavigation?.current?.screen === "notificationsScreen") {
+        window.navigateToScreen("app", {
+          source: "notification",
+          notificationId: String(id)
+        }, true);
+      }
+
+      await openExactPostFromNotification(data.post_id);
+      if (window.__socialAppNotificationReturn?.active &&
+          !window.__socialAppNotificationReturn.destinationScreen) {
+        window.__socialAppNotificationReturn.destinationScreen = "app";
+      }
     }
 
     return;
@@ -54769,6 +55168,10 @@ function(button, type) {
 
 window.openNotifications = async function (addHistory = true) {
 
+  if (addHistory === true) {
+    window.__socialAppNotificationReturn = null;
+  }
+
   console.log("🔔 OPEN NOTIFICATIONS:", {
     addHistory,
     restoring: window.appNavigation?.restoring
@@ -54863,18 +55266,28 @@ window.openNotifications = async function (addHistory = true) {
   // ===================================================
   // LOAD NOTIFICATIONS
   // ===================================================
+  // When Back returns from a notification destination, the original list
+  // is still mounted in the DOM. Re-querying Supabase and rebuilding every
+  // notification card causes the visible list to blink. Reuse that exact DOM
+  // once; normal opens still refresh the list as before.
 
-  try {
+  const reuseNotificationListOnce =
+    addHistory === false &&
+    window.__skipNotificationsRefreshOnce === true &&
+    !!document.getElementById("notificationsList")?.children?.length;
 
-    await loadNotifications();
-
-  } catch (error) {
-
-    console.error(
-      "❌ Failed to load notifications:",
-      error
-    );
-
+  if (reuseNotificationListOnce) {
+    window.__skipNotificationsRefreshOnce = false;
+    console.log("♻️ RESTORING EXISTING NOTIFICATIONS DOM — NO RELOAD");
+  } else {
+    try {
+      await loadNotifications();
+    } catch (error) {
+      console.error(
+        "❌ Failed to load notifications:",
+        error
+      );
+    }
   }
 
   console.log("✅ NOTIFICATIONS OPENED");
@@ -55374,6 +55787,7 @@ const bg =
       return `
 
         <div
+          data-notification-id="${escapeHtml(String(n.id))}"
           onclick="openNotification('${escapeHtml(String(n.id))}')"
           style="
             display:flex;
@@ -55430,10 +55844,10 @@ const bg =
   display:flex;
   align-items:center;
 ">
-  ${time}
+  <span data-notification-time>${time}</span>
 
   ${!n.read ? `
-    <span style="
+    <span class="notification-unread-dot" style="
       width:9px;
       height:9px;
       min-width:9px;
@@ -56050,7 +56464,29 @@ async function openExactPostFromNotification(postId, options = {}) {
         app.style.display = "";
     }
 
-    document.body.style.overflow = "";
+    // A notification like opens the Home feed in-place. Clear any page-level
+    // scroll lock left by Notifications/Settings and restore the normal Home
+    // feed scroller so touch scrolling works on Android WebView.
+    document.body.style.overflow = "auto";
+    document.body.style.overflowY = "auto";
+    document.documentElement.style.overflow = "auto";
+    document.documentElement.style.overflowY = "auto";
+
+    const homePostsScroller = document.getElementById("posts");
+    if (homePostsScroller) {
+        homePostsScroller.style.setProperty("overflow-y", "auto", "important");
+        homePostsScroller.style.setProperty("overflow-x", "hidden", "important");
+        homePostsScroller.style.setProperty("touch-action", "pan-y", "important");
+        homePostsScroller.style.setProperty("-webkit-overflow-scrolling", "touch", "important");
+    }
+
+    // This path reveals #app directly rather than using showScreen(), so run
+    // the central visibility policy explicitly. Home is not a hidden-topbar
+    // screen; Notifications and Settings remain governed by their own policy.
+    window.applySocialAppTopBarVisibility?.("app");
+    if (!window.shouldHideSocialAppTopBar?.("app")) {
+        window.restoreTopBar?.();
+    }
 
     // ------------------------------------------
     // CHECK IF EXACT POST IS ALREADY RENDERED
@@ -56301,6 +56737,10 @@ window.showScreen = function (id, display = "flex") {
   screen.style.opacity = "1";
   screen.style.pointerEvents = "auto";
 
+  // Apply top-bar visibility on every screen transition so delayed
+  // restoreTopBar() calls cannot expose it on Profile/Settings/Notifications.
+  window.applySocialAppTopBarVisibility?.(id);
+
   return true;
 };
 
@@ -56332,6 +56772,48 @@ window.appNavigation = window.appNavigation || {
     restoring: false,
     initialized: false
 };
+
+
+// AUTH-BOUND NAVIGATION HISTORY: entries created by an earlier login/session
+// must never resurrect screens from another account or an abandoned app state.
+(function installSocialAppHistoryBoundary(){
+  if (window.__socialAppHistoryBoundaryInstalled) return;
+  window.__socialAppHistoryBoundaryInstalled = true;
+  const makeEpoch = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  window.__socialAppHistoryEpoch = makeEpoch();
+
+  const originalPushState = history.pushState.bind(history);
+  const originalReplaceState = history.replaceState.bind(history);
+  const stamp = state => ({
+    ...(state && typeof state === "object" ? state : {}),
+    __socialAppHistoryEpoch: window.__socialAppHistoryEpoch
+  });
+
+  history.pushState = function(state, title, url){
+    return originalPushState(stamp(state), title, url);
+  };
+  history.replaceState = function(state, title, url){
+    return originalReplaceState(stamp(state), title, url);
+  };
+
+  // Rotate the boundary at sign-out and again at the next fresh sign-in.
+  // The current entry becomes the only trusted root for the new auth session.
+  window.__socialAppResetHistoryBoundary = function(){
+    window.__socialAppHistoryEpoch = makeEpoch();
+    const root = {
+      appScreen: "app", data: {}, scrollY: 0,
+      __socialAppFreshRoot: true,
+      __socialAppHistoryEpoch: window.__socialAppHistoryEpoch
+    };
+    try { originalReplaceState(root, "", location.pathname + location.search + "#app"); }
+    catch (error) { console.warn("Could not reset SocialApp history boundary:", error); }
+    if (window.appNavigation) {
+      window.appNavigation.stack = [];
+      window.appNavigation.current = { screen: "app", data: {}, scrollY: 0, timestamp: Date.now() };
+      window.appNavigation.restoring = false;
+    }
+  };
+})();
 
 
 // =====================================================
@@ -56708,7 +57190,9 @@ window.refreshInboxContents = async function () {
                 const scroller = document.getElementById("notificationsScreen");
                 const y = getScroll(scroller);
 
-                if (typeof window.refreshNotificationsContents === "function") {
+                if (window.__skipNotificationsRefreshOnce === true) {
+                    window.__skipNotificationsRefreshOnce = false;
+                } else if (typeof window.refreshNotificationsContents === "function") {
                     await window.refreshNotificationsContents();
                 }
                 restoreScroll(scroller, y);
@@ -57297,6 +57781,14 @@ window.navigateToScreen = function (
     const nextData =
         data || {};
 
+    // Remember the first real destination opened from a notification. This
+    // is deliberately central so likes, comments, profiles, chats, requests,
+    // stories and security destinations share the same return behavior.
+    const notificationReturn = window.__socialAppNotificationReturn;
+    if (notificationReturn?.active && screen !== "notificationsScreen" &&
+        !notificationReturn.destinationScreen) {
+        notificationReturn.destinationScreen = screen;
+    }
 
     // =================================================
     // DETERMINE CURRENT SCROLL OF THE SCREEN WE ARE LEAVING
@@ -60009,6 +60501,38 @@ window.addEventListener(
     "popstate",
     async function (event) {
 
+        // Notification controls are an overlay above the current SocialApp
+        // screen. Consume this Back event here so the main screen-restoration
+        // controller does not navigate away from the screen underneath it.
+        if (window.__saNotificationPreferencesOpen) {
+            const notificationPanel = document.getElementById('saNotificationPreferencesScreen');
+            if (notificationPanel?.__saCloseNow) notificationPanel.__saCloseNow();
+            else window.__saNotificationPreferencesOpen = false;
+            return;
+        }
+
+        // Browser history cannot be physically truncated by the History API.
+        // Instead, entries from a previous auth epoch are safely re-anchored
+        // to Home before any screen restoration can expose their old DOM/state.
+        if (event.state?.__socialAppHistoryEpoch !== window.__socialAppHistoryEpoch) {
+            console.warn("Ignoring stale SocialApp navigation history entry.");
+            const safeRoot = {
+                appScreen: "app", data: {}, scrollY: 0,
+                __socialAppFreshRoot: true,
+                __socialAppHistoryEpoch: window.__socialAppHistoryEpoch
+            };
+            try { history.replaceState(safeRoot, "", location.pathname + location.search + "#app"); } catch (_) {}
+            if (window.appNavigation) {
+                window.appNavigation.stack = [];
+                window.appNavigation.current = { screen: "app", data: {}, scrollY: 0, timestamp: Date.now() };
+                window.appNavigation.restoring = false;
+            }
+            if (window.currentUser && typeof window.goHome === "function") {
+                try { await window.goHome(false); } catch (homeRestoreError) { console.warn("Stale-history Home recovery:", homeRestoreError); }
+            }
+            return;
+        }
+
         console.log(
             "================================="
         );
@@ -60422,7 +60946,7 @@ window.addEventListener(
                 event.state.appScreen
             ) {
 
-                const restoreState = {
+                let restoreState = {
 
                     screen:
                         event.state.appScreen,
@@ -60436,6 +60960,46 @@ window.addEventListener(
                         0
                 };
 
+                // Universal notification Back recovery. Normally the browser
+                // lands on the Notifications history entry. If a destination
+                // opener did not create/retain that entry, restore the captured
+                // Notifications parent and push it above the older entry so
+                // the next Back still follows the user's original history.
+                const notificationReturn = window.__socialAppNotificationReturn;
+                const activeNotificationDestination =
+                    notificationReturn?.active === true &&
+                    !!notificationReturn.destinationScreen &&
+                    window.appNavigation?.current?.screen === notificationReturn.destinationScreen;
+
+                if (activeNotificationDestination &&
+                    restoreState.screen !== "notificationsScreen") {
+                    const parentState = {
+                        appScreen: "notificationsScreen",
+                        data: { ...(notificationReturn.parentData || {}) },
+                        scrollY: Number(notificationReturn.scrollY) || 0,
+                        __socialAppHistoryEpoch: window.__socialAppHistoryEpoch
+                    };
+                    try {
+                        history.pushState(parentState, "", "#notificationsScreen");
+                    } catch (notificationHistoryError) {
+                        console.warn("Could not restore notification history entry:", notificationHistoryError);
+                    }
+                    restoreState = {
+                        screen: "notificationsScreen",
+                        data: { ...(notificationReturn.parentData || {}) },
+                        scrollY: Number(notificationReturn.scrollY) || 0
+                    };
+                    console.log("↩️ NOTIFICATION DESTINATION → ORIGINAL NOTIFICATIONS LIST", restoreState);
+                }
+
+                if (notificationReturn?.active && restoreState.screen === "notificationsScreen") {
+                    // Keep the already-rendered notification list in place on
+                    // return from a notification destination. Re-fetching and
+                    // rebuilding it during Back causes the Notifications view
+                    // to flash/blink and can disturb its saved scroll position.
+                    window.__skipNotificationsRefreshOnce = true;
+                    notificationReturn.active = false;
+                }
 
                 /*
                  * If Back has moved away from an overlay,
