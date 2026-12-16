@@ -45214,8 +45214,16 @@ window.openSearch = function (addHistory = true) {
     });
 
     // =================================================
-    // SHOW SEARCH
+    // SHOW SEARCH — keep the Home shell behind the active screen
     // =================================================
+
+    const appShell = document.getElementById("app");
+    if (appShell) {
+        appShell.style.display = "none";
+        appShell.style.visibility = "hidden";
+        appShell.style.opacity = "0";
+        appShell.style.pointerEvents = "none";
+    }
 
     const searchScreen =
         document.getElementById("searchScreen");
@@ -45230,6 +45238,25 @@ window.openSearch = function (addHistory = true) {
     }
 
     window.showScreen("searchScreen");
+    searchScreen.style.position = "fixed";
+    searchScreen.style.top = "60px";
+    searchScreen.style.left = "0";
+    searchScreen.style.right = "0";
+    searchScreen.style.bottom = "0";
+    searchScreen.style.height = "calc(100dvh - 60px)";
+    searchScreen.style.zIndex = "2147483000";
+    searchScreen.style.display = "flex";
+
+    // Keep the persistent top bar visible above the screen.
+    const persistentTopBar = document.getElementById("topBar");
+    if (persistentTopBar) {
+        persistentTopBar.hidden = false;
+        persistentTopBar.style.display = "flex";
+        persistentTopBar.style.visibility = "visible";
+        persistentTopBar.style.opacity = "1";
+        persistentTopBar.style.pointerEvents = "auto";
+        persistentTopBar.style.zIndex = "2147483646";
+    }
 
     // =================================================
     // TOP BAR
@@ -48592,7 +48619,19 @@ window.openInbox = async function (addHistory = true) {
 
   }
 
-  inboxScreen.style.zIndex = "5000";
+  inboxScreen.style.position = "fixed";
+  inboxScreen.style.inset = "0";
+  inboxScreen.style.zIndex = "2147483000";
+  inboxScreen.style.display = "flex";
+  const persistentTopBar = document.getElementById("topBar");
+  if (persistentTopBar) {
+    persistentTopBar.hidden = false;
+    persistentTopBar.style.display = "flex";
+    persistentTopBar.style.visibility = "visible";
+    persistentTopBar.style.opacity = "1";
+    persistentTopBar.style.pointerEvents = "auto";
+    persistentTopBar.style.zIndex = "2147483646";
+  }
 
   // =========================================
   // LOCK BACKGROUND
@@ -55348,8 +55387,16 @@ window.openNotifications = async function (addHistory = true) {
   });
 
   // ===================================================
-  // SHOW NOTIFICATIONS
+  // SHOW NOTIFICATIONS — remove the Home shell from the visible stack
   // ===================================================
+
+  const appShell = document.getElementById("app");
+  if (appShell) {
+    appShell.style.display = "none";
+    appShell.style.visibility = "hidden";
+    appShell.style.opacity = "0";
+    appShell.style.pointerEvents = "none";
+  }
 
   const opened = showScreen("notificationsScreen");
 
@@ -55367,11 +55414,29 @@ window.openNotifications = async function (addHistory = true) {
   setActiveTopButton("notificationBtn");
 
   // ===================================================
-  // HIDE TOP BAR INSIDE NOTIFICATIONS
+  // KEEP THE PERSISTENT TOP BAR VISIBLE
   // ===================================================
 
-  if (typeof hideTopBar === "function") {
-    hideTopBar();
+  const notificationsScreen = document.getElementById("notificationsScreen");
+  if (notificationsScreen) {
+    notificationsScreen.style.position = "fixed";
+    notificationsScreen.style.top = "60px";
+    notificationsScreen.style.left = "0";
+    notificationsScreen.style.right = "0";
+    notificationsScreen.style.bottom = "0";
+    notificationsScreen.style.height = "calc(100dvh - 60px)";
+    notificationsScreen.style.zIndex = "2147483000";
+    notificationsScreen.style.display = "flex";
+  }
+
+  const persistentTopBar = document.getElementById("topBar");
+  if (persistentTopBar) {
+    persistentTopBar.hidden = false;
+    persistentTopBar.style.display = "flex";
+    persistentTopBar.style.visibility = "visible";
+    persistentTopBar.style.opacity = "1";
+    persistentTopBar.style.pointerEvents = "auto";
+    persistentTopBar.style.zIndex = "2147483646";
   }
 
   // ===================================================
