@@ -7423,7 +7423,8 @@ async function initAuth() {
   if (currentUser) {
     console.log("USER LOADED:", currentUser.id);
     window.__schedulePrivacySettingsPrefetch?.(currentUser.id);
-    window.loadUserAppAppearance?.(currentUser.id);
+    // Apply the account's saved appearance before the first authenticated UI build.
+    await Promise.resolve(window.loadUserAppAppearance?.(currentUser.id));
 
     await loadUnreadCount();
     await loadNotifications();
@@ -7462,6 +7463,10 @@ async function initAuth() {
 
   try {
     await safeStart();
+    // Re-enable authenticated topbar controls after the first UI build.
+    window.__socialAppSetTopbarAuthState?.(
+      !!(currentUser?.id && !window.__socialAppLogoutInProgress)
+    );
     // Initial authenticated startup owns exactly one draft restore. The
     // autosave installer only binds controls; it must never start recovery.
     if (currentUser?.id) {
@@ -46383,12 +46388,79 @@ window.__socialAppResetTopbarForSignedOut = function(){
   bar.setAttribute("data-auth-state", "signed-out");
 };
 
-// Do not intercept top-bar clicks here. The previous capture-phase handler
-// cancelled every button event and waited for a Supabase network request
-// before dispatching navigation. If that request stalled, all top-bar icons
-// appeared dead. Keep the existing inline button handlers and the auth-state
-// disabled/enabled controls above; the destination functions perform their
-// own authentication checks.
+if (topBar && !topBar.__socialAppAuthGateInstalled) {
+  topBar.__socialAppAuthGateInstalled = true;
+
+  topBar.addEventListener("click", async event => {
+    const button = event.target?.closest?.("#topBar button");
+    if (!button || !topBar.contains(button)) return;
+
+    // Stop the old inline handlers from running; this delegated handler
+    // dispatches the action exactly once.
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+
+    if (
+      window.__socialAppLogoutInProgress ||
+      window.__socialAppLogoutRequestInProgress
+    ) {
+      window.__socialAppSetTopbarAuthState(false);
+      return;
+    }
+
+    // The auth-state handler maintains these values after login/session
+    // restoration. Do not block every navigation tap on a network auth call.
+    const activeUser = session?.user || currentUser;
+    if (!activeUser?.id) {
+      window.__socialAppSetTopbarAuthState(false);
+      if (typeof window.openSocialAuth === "function") {
+        window.openSocialAuth("login");
+      } else {
+        alert("Please log in to continue.");
+      }
+      return;
+    }
+
+    currentUser = activeUser;
+    window.__socialAppSetTopbarAuthState(true);
+
+    // Preserve the existing Home double-tap restart gesture.
+    if (button.id === "homeBtn") {
+      const now = Date.now();
+      const previousTap = Number(window.__socialAppLastHomeTapAt || 0);
+      window.__socialAppLastHomeTapAt = now;
+      if (previousTap && now - previousTap <= 700) {
+        window.__socialAppLastHomeTapAt = 0;
+        window.location.reload();
+        return;
+      }
+    }
+
+    try {
+      switch (button.id) {
+        case "homeBtn":
+          await window.goHome?.(true);
+          break;
+        case "searchBtn":
+          window.openSearch?.();
+          break;
+        case "chatBtn":
+          await window.openInbox?.();
+          break;
+        case "notificationBtn":
+          await window.openNotifications?.();
+          break;
+        case "profileTopBtn":
+          await window.openMyTopProfile?.();
+          break;
+      }
+    } catch (error) {
+      console.error("Top bar navigation failed:", error);
+    }
+  }, true);
+}
+
 // =====================================================
 // TOP PROFILE BUTTON
 // Same navigation/button behavior as the other top buttons.
