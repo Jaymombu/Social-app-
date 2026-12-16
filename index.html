@@ -46409,9 +46409,23 @@ if (topBar && !topBar.__socialAppAuthGateInstalled) {
       return;
     }
 
-    // The auth-state handler maintains these values after login/session
-    // restoration. Do not block every navigation tap on a network auth call.
-    const activeUser = session?.user || currentUser;
+    // Resolve the current Supabase session if the in-memory auth state has
+    // not yet been restored. Profile performs this refresh itself, which is
+    // why it could work while the other topbar buttons were blocked.
+    let activeUser = session?.user || currentUser;
+    if (!activeUser?.id) {
+      try {
+        const { data: authState, error: authStateError } =
+          await supabase.auth.getSession();
+        if (authStateError) throw authStateError;
+        session = authState?.session || null;
+        currentUser = session?.user || null;
+        activeUser = currentUser;
+      } catch (authRefreshError) {
+        console.warn("Could not restore the topbar session:", authRefreshError);
+      }
+    }
+
     if (!activeUser?.id) {
       window.__socialAppSetTopbarAuthState(false);
       if (typeof window.openSocialAuth === "function") {
@@ -46423,6 +46437,7 @@ if (topBar && !topBar.__socialAppAuthGateInstalled) {
     }
 
     currentUser = activeUser;
+    session = session || { user: activeUser };
     window.__socialAppSetTopbarAuthState(true);
 
     // Preserve the existing Home double-tap restart gesture.
