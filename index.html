@@ -1589,22 +1589,22 @@ body:has(#storyViewer.active) #topBar{
 }
 
 .message-highlight {
-
-animation: messageFlash 2s ease;
-
+  outline: 3px solid #ffd54f !important;
+  outline-offset: 2px !important;
+  border-radius: 18px !important;
+  box-shadow: 0 0 0 6px rgba(255, 213, 79, .38) !important;
+  animation: messageFlash 2.4s ease-in-out both !important;
 }
-
 
 @keyframes messageFlash {
-
-0% {
-box-shadow:0 0 0 4px #4fc3f7;
-}
-
-100% {
-box-shadow:none;
-}
-
+  0%, 100% {
+    outline-color: #ffd54f;
+    box-shadow: 0 0 0 6px rgba(255, 213, 79, .42);
+  }
+  18%, 72% {
+    outline-color: #fff176;
+    box-shadow: 0 0 0 9px rgba(255, 213, 79, .58);
+  }
 }
 
 @keyframes messagePop{
@@ -7881,6 +7881,7 @@ window.__socialAppClearTransientScreens = function () {
 };
 
 window.__socialAppStopAuthenticatedWork = async function () {
+  window.__saResetNotificationScrollForSessionEnd?.();
   window.__socialAppLogoutInProgress = true;
   window.__socialAppResetTopbarForSignedOut?.();
   window.__socialAppSetTopbarAuthState?.(false);
@@ -8496,6 +8497,9 @@ window.logout = async function () {
     window.__socialAppLogoutRequestInProgress = false;
     return;
   }
+
+  // A confirmed logout ends this notification-list viewing session.
+  window.__saResetNotificationScrollForSessionEnd?.();
 
   // Android WebView keeps a separate native Back stack from JavaScript history.
   // Clear it as soon as logout is confirmed so signed-out Back cannot reveal
@@ -17126,6 +17130,9 @@ async function highlightNotificationComment(commentId) {
     );
 }
 
+// Expose the helper for notification and deep-link handlers.
+window.highlightNotificationComment = highlightNotificationComment;
+
 
 // =====================================================
 // ENSURE COMMENT / REPLY IS IN DOM
@@ -17533,46 +17540,29 @@ function highlightNotificationElement(
     }
 
     // =================================================
-    // APPLY HIGHLIGHT
+    // APPLY THE SAME HIGH-VISIBILITY HIGHLIGHT AS CHAT
     // =================================================
 
-    commentElement.style.transition =
-        "background 0.3s ease, box-shadow 0.3s ease";
-
-    commentElement.style.background =
-        "rgba(0,149,246,0.18)";
-
-    commentElement.style.boxShadow =
-        "0 0 0 3px #0095f6";
+    commentElement.classList.remove("message-highlight");
+    void commentElement.offsetWidth;
+    commentElement.classList.add("message-highlight");
 
     // =================================================
-    // RESTORE ORIGINAL STYLES
+    // RESTORE ORIGINAL STYLES / REMOVE HIGHLIGHT
     // =================================================
 
     commentElement._notificationHighlightTimer =
         setTimeout(() => {
-
-            const original =
-                commentElement._notificationHighlightOriginal;
-
-            if (!original) {
-                return;
+            commentElement.classList.remove("message-highlight");
+            const original = commentElement._notificationHighlightOriginal;
+            if (original) {
+                commentElement.style.transition = original.transition;
+                commentElement.style.background = original.background;
+                commentElement.style.boxShadow = original.boxShadow;
             }
-
-            commentElement.style.transition =
-                original.transition;
-
-            commentElement.style.background =
-                original.background;
-
-            commentElement.style.boxShadow =
-                original.boxShadow;
-
             delete commentElement._notificationHighlightOriginal;
-
             delete commentElement._notificationHighlightTimer;
-
-        }, 3000);
+        }, 2400);
 }
 
 function renderCommentsList(data, myId) {
@@ -44469,7 +44459,6 @@ window.bindSocialAppFeedTabs = function () {
   exploreTab.onclick = () => {
     if (!session?.user) return;
     activeTab = "explore";
-    try { localStorage.setItem("socialAppActiveHomeTab", "explore"); } catch (e) {}
     exploreTab.classList.add("active-tab");
     followingTab.classList.remove("active-tab");
 
@@ -44487,7 +44476,6 @@ window.bindSocialAppFeedTabs = function () {
   followingTab.onclick = () => {
     if (!session?.user) return;
     activeTab = "following";
-    try { localStorage.setItem("socialAppActiveHomeTab", "following"); } catch (e) {}
     followingTab.classList.add("active-tab");
     exploreTab.classList.remove("active-tab");
 
@@ -46967,18 +46955,7 @@ if (
 
   }
 
-  // =====================================================
-  // PRESERVE THE CURRENT HOME TAB
-  // =====================================================
-  // startApp may still be needed during a genuine app/bootstrap rebuild.
-  // Remember the selected feed tab so such a rebuild never silently jumps
-  // from Following back to Explore.
-  try {
-    const savedHomeTab = localStorage.getItem("socialAppActiveHomeTab");
-    if (savedHomeTab === "following" || savedHomeTab === "explore") {
-      activeTab = savedHomeTab;
-    }
-  } catch (e) {}
+  // The selected feed is held only in memory, never restored from storage.
 
   // =====================================================
   // APP CONTENT
@@ -47045,17 +47022,12 @@ if (
     </div>
      `; 
 
-  // Restore the selected tab after rebuilding the shell.
+  // Rebuild the Home shell with Explore selected by default.
   const rebuiltExploreTab = document.getElementById("tab-explore");
   const rebuiltFollowingTab = document.getElementById("tab-following");
-  // The new Home shell contains new tab elements; attach their handlers now,
-  // not only on the first app bootstrap.
   window.bindSocialAppFeedTabs?.();
-  rebuiltExploreTab?.classList.toggle("active-tab", activeTab === "explore");
-  rebuiltFollowingTab?.classList.toggle("active-tab", activeTab === "following");
-  try {
-    localStorage.setItem("socialAppActiveHomeTab", activeTab);
-  } catch (e) {}
+  rebuiltExploreTab?.classList.add("active-tab");
+  rebuiltFollowingTab?.classList.remove("active-tab");
     
 
 
@@ -50222,33 +50194,57 @@ window.appendInstantChatMessage = async function(msg) {
   }
   bubble.innerHTML = `<div>${media}${content}</div>${reactionHtml}<div class="messageTime" style="display:flex;align-items:center;justify-content:flex-end;gap:4px;position:absolute;right:4px;bottom:-30px;margin:0;font-size:11px;color:var(--screen-muted,#999);white-space:nowrap;min-height:14px;">${time} ${status}</div>`;
   wrap.appendChild(bubble);
+  const chatWasNearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 180;
   chat.appendChild(wrap);
-  chat.scrollTop = chat.scrollHeight;
+
+  // A realtime INSERT must never leave the chat hidden behind the dark
+  // background. Reassert the already-open chat surface without navigating,
+  // rebuilding messages, or calling openChat().
+  const activeChatScreen = document.getElementById("chatScreen");
+  const activeAppRoot = document.getElementById("app");
+  if (String(currentChatUser) === String(msg.sender_id === me ? msg.receiver_id : msg.sender_id) &&
+      activeChatScreen && String(chat.dataset.chatUserId || "") === String(currentChatUser)) {
+    activeChatScreen.style.display = "block";
+    activeChatScreen.style.visibility = "visible";
+    activeChatScreen.style.opacity = "1";
+    activeChatScreen.style.pointerEvents = "auto";
+    activeChatScreen.style.zIndex = "5000";
+    if (activeAppRoot) {
+      activeAppRoot.style.visibility = "hidden";
+      activeAppRoot.style.opacity = "0";
+      activeAppRoot.style.pointerEvents = "none";
+    }
+    document.body.classList.add("chat-screen-active");
+    if (typeof window.hideTopBar === "function") window.hideTopBar();
+  }
+
+  // Only follow the newest message if the reader was already near the bottom.
+  // Otherwise keep their current reading position unchanged.
+  if (chatWasNearBottom) chat.scrollTop = chat.scrollHeight;
   return true;
 };
 
 window.jumpToMessage = function(messageId) {
-
-  const msg = document.getElementById(messageId);
-
+  const id = String(messageId || "");
+  const msg = document.getElementById(id);
   if (!msg) {
-    console.log("Original message not found:", messageId);
-    return;
+    console.log("Original message not found:", id);
+    return false;
   }
 
-  msg.scrollIntoView({
-    behavior:"smooth",
-    block:"center"
-  });
-
-
+  msg.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (window.__saMessageHighlightTimer) {
+    clearTimeout(window.__saMessageHighlightTimer);
+    window.__saMessageHighlightTimer = null;
+  }
+  msg.classList.remove("message-highlight");
+  void msg.offsetWidth;
   msg.classList.add("message-highlight");
-
-
-  setTimeout(() => {
+  window.__saMessageHighlightTimer = setTimeout(() => {
     msg.classList.remove("message-highlight");
-  },2000);
-
+    window.__saMessageHighlightTimer = null;
+  }, 2400);
+  return true;
 };
 
 let replyingTo = null;
@@ -50681,6 +50677,32 @@ await supabase
 // in its schema, so translation metadata must not be written to messages.
 // The message itself has already been saved successfully above.
 
+  // Determine the exact notification type from the saved database row BEFORE
+  // clearing the composer. Never infer text/media from the now-empty input.
+  const savedMessageContent = String(insertedMessage.content ?? text ?? "").trim();
+  const savedMediaType = String(insertedMessage.media_type || mediaType || "").toLowerCase();
+  const savedMediaUrl = String(insertedMessage.media_url || mediaUrl || "");
+  const savedFileName = String(insertedMessage.file_name || fileName || "");
+  const savedAudioUrl = String(insertedMessage.audio_url || "");
+  const savedHasAttachment = !!(savedMediaUrl || savedFileName || savedAudioUrl);
+  const savedIsViewOnce = savedFileName.startsWith("__VIEW_ONCE__") || savedFileName.startsWith("__VIEW_ONCE_USED__");
+  const savedIsVideo = savedHasAttachment && (savedMediaType.includes("video") || /\.(mp4|webm|mov|m4v)(?:[?#]|$)/i.test(savedMediaUrl + " " + savedFileName));
+  const savedIsImage = savedHasAttachment && (savedMediaType.includes("image") || /\.(png|jpe?g|gif|webp|heic)(?:[?#]|$)/i.test(savedMediaUrl + " " + savedFileName));
+  const savedIsVoice = !!savedAudioUrl || (savedHasAttachment && (["audio", "voice", "voice_note"].includes(savedMediaType) || /\.(mp3|m4a|aac|ogg|wav|opus)(?:[?#]|$)/i.test(savedMediaUrl + " " + savedFileName)));
+  const savedIsFile = savedHasAttachment && !savedIsVideo && !savedIsImage && !savedIsVoice;
+  const savedMessageKind = savedIsViewOnce
+    ? (savedIsVideo ? "video_view_once" : "photo_view_once")
+    : savedIsVideo ? "video"
+    : savedIsImage ? "photo"
+    : savedIsVoice ? "voice"
+    : savedIsFile ? "file"
+    : savedMessageContent ? "text" : "text";
+  const savedNotificationPreview = {
+    text: "Text message", photo: "Photo", video: "Video",
+    photo_view_once: "Photo · View once", video_view_once: "Video · View once",
+    voice: "Voice message", file: "File attachment"
+  }[savedMessageKind];
+
   // Render the confirmed message in place. Do not reload the whole chat:
   // realtime/status sync will reconcile delivery state without replacing bubbles.
   await window.appendInstantChatMessage?.(insertedMessage);
@@ -50742,12 +50764,10 @@ if (existing) {
       count: (existing.count || 1) + 1,
       username: profile.name,
       avatar_url: profile.avatar_url,
-      message: input.value.trim()
-        ? "📩 sent you a message"
-        : mediaType === "video"
-          ? "🎥 sent you a video"
-          : "📷 sent you a photo",
-      last_time: new Date(),
+      message: `sent you a ${savedNotificationPreview.toLowerCase()}`,
+      // Keep the exact most recently sent message tied to this grouped alert.
+      message_id: insertedMessage.id,
+      last_time: insertedMessage.created_at || new Date(),
       read: false
     })
     .eq("id", existing.id);
@@ -50762,14 +50782,11 @@ if (existing) {
       username: profile.name,
       avatar_url: profile.avatar_url,
       type: "message",
-      message: input.value.trim()
-        ? "📩 sent you a message"
-        : mediaType === "video"
-          ? "🎥 sent you a video"
-          : "📷 sent you a photo",
+      message: `sent you a ${savedNotificationPreview.toLowerCase()}`,
+      message_id: insertedMessage.id,
       count: 1,
       created_at: new Date(),
-      last_time: new Date(),
+      last_time: insertedMessage.created_at || new Date(),
       read: false
     });
 
@@ -51116,9 +51133,12 @@ function listenForSeenMessages(userId) {
       // Paint the incoming message directly from this chat subscription.
       // This is the realtime path that is already receiving the delivery event,
       // so the message must not wait for a later refresh or another channel.
-      window.appendInstantChatMessage?.(msg);
-      await loadUnreadMessages();
-      window.scheduleInboxRefresh?.();
+      // The global messages channel paints this same INSERT. Keep this
+      // conversation-scoped listener focused on delivery acknowledgement;
+      // duplicate rendering/refreshes can blank the WebView during realtime.
+      if (!document.getElementById(String(msg.id))) {
+        window.appendInstantChatMessage?.(msg);
+      }
     })
     .on("postgres_changes", { event: "UPDATE", schema: "public", table: "messages" }, async payload => {
       const msg = payload.new;
@@ -54971,6 +54991,17 @@ window.openNotification = async function(id) {
 
   if (error || !data) return;
 
+  // If the notification preview resolved a legacy message row that did not
+  // store message_id on the notification itself, carry that exact ID into
+  // the click handler so the correct message (including its media type) opens.
+  const renderedNotificationRow = document.querySelector(
+    `[data-notification-id="${CSS.escape(String(id))}"]`
+  );
+  if (!data.message_id && !data.messageId && !data.target_message_id) {
+    const resolvedMessageId = renderedNotificationRow?.getAttribute("data-resolved-message-id");
+    if (resolvedMessageId) data.message_id = resolvedMessageId;
+  }
+
   // =====================================================
   // NOTIFICATION-OPEN RETURN ANCHOR
   // Ensure the active browser-history entry represents the Notifications
@@ -55219,7 +55250,33 @@ window.openNotification = async function(id) {
         }, true);
       }
 
-      await openExactPostFromNotification(data.post_id);
+      let openedPost = false;
+      try {
+        openedPost = await openExactPostFromNotification(data.post_id);
+      } catch (openPostError) {
+        console.error("Could not open liked post from notification:", openPostError);
+      }
+
+      // Never leave the user on an empty/hidden screen if the exact-post
+      // request fails (for example, a stale notification or a slow connection).
+      if (!openedPost) {
+        const homeApp = document.getElementById("app");
+        if (homeApp) {
+          homeApp.style.display = "block";
+          homeApp.style.visibility = "visible";
+          homeApp.style.opacity = "1";
+          homeApp.style.pointerEvents = "auto";
+        }
+        const homePosts = document.getElementById("posts");
+        if (homePosts && !homePosts.children.length && typeof window.loadPosts === "function") {
+          try { await window.loadPosts(true); }
+          catch (feedError) { console.warn("Home feed fallback after notification failed:", feedError); }
+        }
+        if (typeof window.showToast === "function") {
+          window.showToast("The liked post could not be opened. Showing your Home feed instead.");
+        }
+      }
+
       if (window.__socialAppNotificationReturn?.active &&
           !window.__socialAppNotificationReturn.destinationScreen) {
         window.__socialAppNotificationReturn.destinationScreen = "app";
@@ -55384,6 +55441,44 @@ window.openNotification = async function(id) {
           source: "notifications"
         }
       );
+
+      // Use the exact message ID stored on the notification. For older grouped
+      // inbox alerts created before message_id was stored, resolve the message
+      // nearest to that alert's last_time (not simply the sender's newest chat
+      // message, which may be a different event).
+      let targetMessageId = data.message_id || data.messageId || data.target_message_id || null;
+      if (!targetMessageId && String(data.type || "") === "message") {
+        try {
+          const recipientId = window.currentUser?.id || currentUser?.id || session?.user?.id;
+          const notificationTime = data.last_time || data.created_at;
+          if (recipientId && notificationTime) {
+            const { data: matchingMessage, error: matchingMessageError } = await supabase
+              .from("messages")
+              .select("id")
+              .eq("sender_id", data.sender_id)
+              .eq("receiver_id", recipientId)
+              .lte("created_at", new Date(new Date(notificationTime).getTime() + 3000).toISOString())
+              .order("created_at", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (!matchingMessageError && matchingMessage?.id) targetMessageId = matchingMessage.id;
+          }
+        } catch (resolveMessageError) {
+          console.warn("Could not resolve the exact inbox notification message:", resolveMessageError);
+        }
+      }
+
+      if (targetMessageId) {
+        // Wait for the chat history to paint before scrolling to the target.
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const target = document.getElementById(String(targetMessageId));
+          if (target && typeof window.jumpToMessage === "function") {
+            window.jumpToMessage(String(targetMessageId));
+            break;
+          }
+          await new Promise(resolve => setTimeout(resolve, 150));
+        }
+      }
     }
 
     return;
@@ -56005,6 +56100,14 @@ function renderNotifications(
             n.sender_id
           ) || {};
 
+      // Never show a green dot from a stale cached online flag.
+      // Presence is valid only when its last_seen heartbeat is recent.
+      const senderIsOnline = window.presenceIsOnline
+        ? window.presenceIsOnline(currentProfile)
+        : (currentProfile.online === true && currentProfile.last_seen &&
+           (Date.now() - new Date(currentProfile.last_seen).getTime()) <= 5 * 60 * 1000 &&
+           (Date.now() - new Date(currentProfile.last_seen).getTime()) >= -60 * 1000);
+
       const isPremiumExpiry =
         String(n.type || "").trim() === "premium_expired";
 
@@ -56237,6 +56340,10 @@ const bg =
 
         <div
           data-notification-id="${escapeHtml(String(n.id))}"
+          data-notification-kind="${(n.type === "message" || n.type === "message_reaction") ? "message" : ""}"
+          data-notification-message-id="${escapeHtml(String(n.message_id || n.messageId || n.target_message_id || ""))}"
+          data-notification-sender-id="${escapeHtml(String(n.sender_id || ""))}"
+          data-notification-created-at="${escapeHtml(String(n.last_time || n.created_at || ""))}"
           onclick="openNotification('${escapeHtml(String(n.id))}')"
           style="
             display:flex;
@@ -56249,7 +56356,7 @@ const bg =
           "
         >
 
-          <span class="avatar-wrap" data-user-id="${escapeHtml(String(n.sender_id || ''))}" data-online="${currentProfile.online ? "true" : "false"}">
+          <span class="avatar-wrap" data-user-id="${escapeHtml(String(n.sender_id || ''))}" data-online="${senderIsOnline ? "true" : "false"}">
           <img
             src="${safeAvatar}"
             onerror="
@@ -56264,7 +56371,7 @@ const bg =
               flex-shrink:0;
             "
           />
-          ${currentProfile.online ? '<span class="online-indicator" aria-label="Online"></span>' : ''}
+          ${senderIsOnline ? '<span class="online-indicator" aria-label="Online"></span>' : ''}
           </span>
 
           <div style="
@@ -56282,6 +56389,7 @@ const bg =
               </b>
 
               ${text}
+              ${(n.type === "message" || n.type === "message_reaction") ? '<span class="notification-message-kind" data-notification-message-kind style="display:inline-flex;align-items:center;margin-left:7px;padding:2px 7px;border-radius:10px;background:rgba(138,43,226,.16);color:#c9a5ff;font-size:11px;font-weight:700;vertical-align:middle;">Message</span>' : ''}
 
             </div>
 
@@ -56316,6 +56424,101 @@ const bg =
 
     }).join("");
 
+  // Resolve the actual message payload so inbox alerts can distinguish text,
+  // photos, videos, voice notes, files, and View Once media. This is display
+  // enrichment only; it never changes the notification's destination.
+  hydrateNotificationMessageKinds(notifications);
+}
+
+async function hydrateNotificationMessageKinds(notifications) {
+  const rows = Array.from(document.querySelectorAll(
+    '#notificationsList [data-notification-kind="message"]'
+  ));
+  if (!rows.length || !window.supabase) return;
+
+  const byId = new Map((Array.isArray(notifications) ? notifications : []).map(n => [String(n.id), n]));
+  const client = window.supabase;
+
+  await Promise.all(rows.map(async row => {
+    const notificationId = row.getAttribute("data-notification-id");
+    const n = byId.get(String(notificationId));
+    const chip = row.querySelector("[data-notification-message-kind]");
+    if (!n || !chip || Number(n.count || 1) > 1) return;
+
+    let message = null;
+    const exactId = n.message_id || n.messageId || n.target_message_id || row.getAttribute("data-notification-message-id");
+    try {
+      if (exactId) {
+        const result = await client.from("messages")
+          .select("id,content,media_type,file_name,audio_url,media_url,created_at")
+          .eq("id", exactId).maybeSingle();
+        if (!result.error) message = result.data;
+      }
+      if (!message && String(n.type || "") === "message") {
+        const senderId = n.sender_id || row.getAttribute("data-notification-sender-id");
+        const recipientId = window.currentUser?.id || window.session?.user?.id;
+        const eventTime = n.last_time || n.created_at || row.getAttribute("data-notification-created-at");
+        if (senderId && recipientId && eventTime) {
+          const result = await client.from("messages")
+            .select("id,content,media_type,file_name,audio_url,media_url,created_at")
+            .eq("sender_id", senderId)
+            .eq("receiver_id", recipientId)
+            .lte("created_at", new Date(new Date(eventTime).getTime() + 3000).toISOString())
+            .order("created_at", { ascending: false })
+            .limit(1).maybeSingle();
+          if (!result.error) message = result.data;
+        }
+      }
+    } catch (error) {
+      console.warn("Could not identify notification message type:", error);
+    }
+
+    if (!message || !row.isConnected) return;
+    const fileName = String(message.file_name || "");
+    const mediaType = String(message.media_type || "").toLowerCase();
+    const url = String(message.media_url || "");
+    const mediaName = `${url} ${fileName}`;
+    const hasAttachment = !!(url || fileName || message.audio_url);
+    const isViewOnce = fileName.startsWith("__VIEW_ONCE__") || fileName.startsWith("__VIEW_ONCE_USED__");
+    const isVideo = hasAttachment && (mediaType.includes("video") || /\.(mp4|webm|mov|m4v)(?:[?#\s]|$)/i.test(mediaName));
+    const isImage = hasAttachment && (mediaType.includes("image") || /\.(png|jpe?g|gif|webp|heic)(?:[?#\s]|$)/i.test(mediaName));
+    const isVoice = !!message.audio_url || (hasAttachment && (["audio", "voice", "voice_note"].includes(mediaType) || /\.(mp3|m4a|aac|ogg|wav|opus)(?:[?#\s]|$)/i.test(mediaName)));
+    const isFile = hasAttachment && !isVideo && !isImage && !isVoice;
+
+    let label = "Text message";
+    let icon = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H7l-3 2v-9.5A7.5 7.5 0 0 1 11.5 4h1A7.5 7.5 0 0 1 20 11.5Z"/><path d="M8 10h8M8 14h5"/></svg>';
+    if (isViewOnce) {
+      label = isVideo ? "Video · View once" : "Photo · View once";
+      icon = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12s3.4-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.4 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/><path d="M4 4 20 20"/></svg>';
+    } else if (isVideo) {
+      label = "Video";
+      icon = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3Z"/></svg>';
+    } else if (isImage) {
+      label = "Photo";
+      icon = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 17 5-5 3 3 3-4 5 6"/></svg>';
+    } else if (isVoice) {
+      label = "Voice message";
+      icon = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>';
+    } else if (isFile) {
+      label = "File attachment";
+      icon = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Z"/><path d="M13 3v7h7M8 14h8M8 17h6"/></svg>';
+    } else if (!String(message.content || "").trim()) {
+      label = "Message";
+    }
+
+    chip.innerHTML = `${icon}<span>${label}</span>`;
+    chip.setAttribute("aria-label", label);
+    chip.style.display = "inline-flex";
+    chip.style.alignItems = "center";
+    chip.style.gap = "5px";
+    chip.style.whiteSpace = "nowrap";
+    const typeIcon = chip.querySelector("svg");
+    if (typeIcon) {
+      typeIcon.style.cssText = "width:14px;height:14px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round";
+    }
+    row.setAttribute("data-resolved-message-id", String(message.id));
+    row.setAttribute("data-resolved-message-kind", isViewOnce ? "view_once" : isVideo ? "video" : isImage ? "photo" : isVoice ? "voice" : isFile ? "file" : "text");
+  }));
 }
 
 // =====================================================
@@ -56406,7 +56609,10 @@ if (!window.notificationsSubscription) {
                   id,
                   name,
                   username,
-                  avatar_url
+                  avatar_url,
+                  online,
+                  last_seen,
+                  verified
                 `)
                 .eq(
                   "id",
@@ -56468,14 +56674,22 @@ if (!window.notificationsSubscription) {
 
           if (
             screen &&
-            screen.style.display ===
-              "flex"
+            screen.style.display !== "none"
           ) {
+            const list = document.getElementById("notificationsList");
+            const wasNearTop = !!(list && list.scrollTop <= 24);
+            const previousHeight = list ? list.scrollHeight : 0;
+            const previousTop = list ? list.scrollTop : 0;
 
-            renderNotifications(
-              notificationCache
-            );
+            // Realtime INSERTs are the live-update path while Notifications
+            // is open. Keep the current reading position stable when the new
+            // row is added above it; if the user is at the top, show it there.
+            renderNotifications(notificationCache);
 
+            if (list && !wasNearTop) {
+              const addedHeight = Math.max(0, list.scrollHeight - previousHeight);
+              list.scrollTop = previousTop + addedHeight;
+            }
           }
 
         }
@@ -56510,9 +56724,13 @@ if (!window.notificationsSubscription) {
 
           }
 
-          renderNotifications(
-            notificationCache
-          );
+          const screen = document.getElementById("notificationsScreen");
+          if (screen && screen.style.display !== "none") {
+            const list = document.getElementById("notificationsList");
+            const previousTop = list ? list.scrollTop : 0;
+            renderNotifications(notificationCache);
+            if (list) list.scrollTop = previousTop;
+          }
 
           loadUnreadCount();
 
@@ -56910,7 +57128,10 @@ async function openExactPostFromNotification(postId, options = {}) {
         document.getElementById("app");
 
     if (app) {
-        app.style.display = "";
+        app.style.display = "block";
+        app.style.visibility = "visible";
+        app.style.opacity = "1";
+        app.style.pointerEvents = "auto";
     }
 
     // A notification like opens the Home feed in-place. Clear any page-level
@@ -56941,8 +57162,13 @@ async function openExactPostFromNotification(postId, options = {}) {
     // CHECK IF EXACT POST IS ALREADY RENDERED
     // ------------------------------------------
 
-    let postElement =
-        document.getElementById(`post-${postId}`);
+    // Search only the Home feed. getElementById() can return a duplicate
+    // post card from a hidden Profile screen, which makes the notification
+    // appear to open successfully while the visible Home page stays empty.
+    const homePostsContainer = document.getElementById("posts");
+    let postElement = homePostsContainer
+        ? homePostsContainer.querySelector(`#post-${CSS.escape(String(postId))}`)
+        : null;
 
     if (postElement) {
 
@@ -57729,6 +57955,38 @@ window.closeMedia = function () {
         "🔙 CLOSE HOME MEDIA VIEWER"
     );
 
+    // Capture the chat's actual scroll position BEFORE unlockBackground()
+    // runs. That helper can alter the page's scroll state on Android WebView.
+    // The chat DOM remains mounted while media is open, so restore this exact
+    // offset rather than reopening/rebuilding the conversation.
+    const mediaCloseStateAtStart = history.state;
+    if (mediaCloseStateAtStart?.appScreen === "mediaViewer" &&
+        mediaCloseStateAtStart?.data?.sourceScreen === "chatScreen") {
+        const chatBeforeUnlock = document.getElementById("chatMessages");
+        window.__chatMediaScrollTop = chatBeforeUnlock
+            ? Number(chatBeforeUnlock.scrollTop) || 0
+            : 0;
+        // Save a visible message anchor as well as scrollTop. On Android
+        // WebView, restoring the screen can temporarily reset a flex scroller
+        // to zero; the anchor lets us recover the exact reading position even
+        // if message heights or the viewport are recalculated during close.
+        window.__chatMediaScrollAnchor = null;
+        if (chatBeforeUnlock) {
+            const box = chatBeforeUnlock.getBoundingClientRect();
+            const visibleMessage = Array.from(chatBeforeUnlock.children).find(node => {
+                const rect = node.getBoundingClientRect();
+                return rect.bottom > box.top + 1 && rect.top < box.bottom - 1;
+            });
+            if (visibleMessage) {
+                window.__chatMediaScrollAnchor = {
+                    id: visibleMessage.id || visibleMessage.querySelector('[id]')?.id || null,
+                    top: visibleMessage.getBoundingClientRect().top - box.top
+                };
+            }
+        }
+        window.__preserveChatOnMediaClose = true;
+    }
+
     if (typeof window.__viewOnceSecurityCleanup === "function") {
         try { window.__viewOnceSecurityCleanup(); } catch (e) {}
     }
@@ -57795,6 +58053,15 @@ window.closeMedia = function () {
 
     if (history.state?.appScreen === "mediaViewer") {
         if (window.__mediaCloseHistoryPending) return;
+        const closingMediaData = history.state?.data || {};
+        if (closingMediaData.sourceScreen === "chatScreen") {
+            // Scroll was captured at the beginning of closeMedia(), before
+            // background unlocking could move the chat to its first message.
+            window.__preserveChatOnMediaClose = true;
+        } else {
+            window.__preserveChatOnMediaClose = false;
+            window.__chatMediaScrollTop = null;
+        }
         window.__mediaCloseHistoryPending = true;
         window.__mediaHistoryStateBeforeClose = history.state;
 
@@ -60110,23 +60377,67 @@ if (
 
         try {
 
-            await window.openChat(
-                userId,
-                data.name ||
-                "User",
-                {
-                    restoring:
-                        true,
+            // Closing image/video opened from an existing conversation must
+            // reveal the already-mounted chat. Re-running openChat() here
+            // clears and rebuilds #chatMessages, which causes the visible
+            // blink/refresh behind the media viewer.
+            const preserveExistingChat =
+                window.__preserveChatOnMediaClose === true &&
+                String(window.currentChatUser || window.__activeChatUserId || "") === String(userId) &&
+                !!document.getElementById("chatMessages");
 
-                    source:
-                        data.source ||
-                        null,
-
-                    sourceData:
-                        data.sourceData ||
-                        null
+            if (preserveExistingChat) {
+                window.__preserveChatOnMediaClose = false;
+                const chatScreen = document.getElementById("chatScreen");
+                if (chatScreen) {
+                    chatScreen.style.display = "block";
+                    chatScreen.style.visibility = "visible";
+                    chatScreen.style.opacity = "1";
+                    chatScreen.style.pointerEvents = "auto";
                 }
-            );
+                const chatScroll = document.getElementById("chatMessages");
+                const savedChatScroll = Number(window.__chatMediaScrollTop);
+                const savedAnchor = window.__chatMediaScrollAnchor;
+                if (chatScroll && Number.isFinite(savedChatScroll)) {
+                    const restoreChatPosition = () => {
+                        if (!chatScroll.isConnected) return;
+                        // Prefer the same visible message's viewport offset;
+                        // fall back to the exact saved scrollTop if it vanished.
+                        let restoredByAnchor = false;
+                        if (savedAnchor?.id) {
+                            const anchor = document.getElementById(savedAnchor.id);
+                            if (anchor && chatScroll.contains(anchor)) {
+                                const box = chatScroll.getBoundingClientRect();
+                                const currentTop = anchor.getBoundingClientRect().top - box.top;
+                                chatScroll.scrollTop += currentTop - Number(savedAnchor.top || 0);
+                                restoredByAnchor = true;
+                            }
+                        }
+                        if (!restoredByAnchor) chatScroll.scrollTop = savedChatScroll;
+                    };
+                    restoreChatPosition();
+                    requestAnimationFrame(restoreChatPosition);
+                    requestAnimationFrame(() => requestAnimationFrame(restoreChatPosition));
+                    setTimeout(restoreChatPosition, 80);
+                    setTimeout(restoreChatPosition, 220);
+                    setTimeout(restoreChatPosition, 500);
+                    setTimeout(restoreChatPosition, 900);
+                }
+                window.__chatMediaScrollTop = null;
+                window.__chatMediaScrollAnchor = null;
+            } else {
+                window.__preserveChatOnMediaClose = false;
+                await window.openChat(
+                    userId,
+                    data.name ||
+                    "User",
+                    {
+                        restoring: true,
+                        source: data.source || null,
+                        sourceData: data.sourceData || null
+                    }
+                );
+            }
 
             // Chat is a full-screen child screen: the main app topbar
             // must remain hidden even when returning from Profile.
@@ -61550,6 +61861,92 @@ window.addEventListener(
                 const wasMediaViewerBeforeRestore =
                     wasMediaViewer;
 
+                // CHAT MEDIA CLOSE: the conversation never left the DOM.
+                // Do not send this Back operation through the generic screen
+                // restorer (or openChat/loadMessages), because that path can
+                // reset #chatMessages to scrollTop 0 on Android WebView.
+                const mediaReturnedToExistingChat =
+                    wasMediaViewerBeforeRestore &&
+                    restoreState.screen === "chatScreen" &&
+                    window.__preserveChatOnMediaClose === true &&
+                    !!document.getElementById("chatMessages") &&
+                    !!document.getElementById("chatScreen");
+
+                if (mediaReturnedToExistingChat) {
+                    const chatScreen = document.getElementById("chatScreen");
+                    const chatMessages = document.getElementById("chatMessages");
+                    const expectedChatUser = String(restoreState.data?.userId || "");
+                    const mountedChatUser = String(
+                        chatMessages.dataset.chatUserId ||
+                        window.__activeChatUserId ||
+                        ""
+                    );
+
+                    // Only keep the mounted conversation when it is the same
+                    // chat. If not, let the normal restorer safely load target.
+                    if (!expectedChatUser || !mountedChatUser || expectedChatUser === mountedChatUser) {
+                        chatScreen.style.display = "flex";
+                        chatScreen.style.visibility = "visible";
+                        chatScreen.style.opacity = "1";
+                        chatScreen.style.pointerEvents = "auto";
+                        chatScreen.style.zIndex = "5000";
+                        document.body.classList.add("chat-screen-active");
+                        document.getElementById("app")?.style.setProperty("display", "none");
+                        window.hideMediaViewerForNavigation();
+                        if (typeof window.unlockBackground === "function") window.unlockBackground();
+                        if (typeof window.hideTopBar === "function") window.hideTopBar();
+
+                        const savedChatScroll = Number(window.__chatMediaScrollTop);
+                        const savedAnchor = window.__chatMediaScrollAnchor;
+                        const restoreMountedChatPosition = () => {
+                            if (!chatMessages.isConnected) return;
+                            let anchored = false;
+                            if (savedAnchor?.id) {
+                                const anchor = document.getElementById(savedAnchor.id);
+                                if (anchor && chatMessages.contains(anchor)) {
+                                    const box = chatMessages.getBoundingClientRect();
+                                    const topNow = anchor.getBoundingClientRect().top - box.top;
+                                    chatMessages.scrollTop += topNow - Number(savedAnchor.top || 0);
+                                    anchored = true;
+                                }
+                            }
+                            if (!anchored && Number.isFinite(savedChatScroll)) {
+                                chatMessages.scrollTop = savedChatScroll;
+                            }
+                        };
+
+                        restoreMountedChatPosition();
+                        requestAnimationFrame(restoreMountedChatPosition);
+                        requestAnimationFrame(() => requestAnimationFrame(restoreMountedChatPosition));
+                        setTimeout(restoreMountedChatPosition, 80);
+                        setTimeout(restoreMountedChatPosition, 240);
+
+                        if (window.appNavigation) {
+                            window.appNavigation.current = {
+                                screen: "chatScreen",
+                                data: { ...(restoreState.data || {}) },
+                                scrollY: 0,
+                                timestamp: Date.now()
+                            };
+                        }
+                        try {
+                            sessionStorage.setItem("appNavigationState", JSON.stringify({
+                                screen: "chatScreen",
+                                data: { ...(restoreState.data || {}) },
+                                scrollY: 0,
+                                timestamp: Date.now()
+                            }));
+                        } catch (e) {}
+
+                        window.__preserveChatOnMediaClose = false;
+                        window.__chatMediaScrollTop = null;
+                        window.__chatMediaScrollAnchor = null;
+                        window.__mediaCloseHistoryPending = false;
+                        window.__mediaHistoryStateBeforeClose = null;
+                        return;
+                    }
+                }
+
                 await window.restoreNavigationState(
                     restoreState
                 );
@@ -62424,8 +62821,17 @@ if (!window.messagesSubscription) {
         });
       }
 
-      await loadUnreadMessages();
-      window.scheduleInboxRefresh?.();
+      const matchingChatIsOpen = !!currentChatUser &&
+        ((String(msg.sender_id) === String(currentUser.id) && String(msg.receiver_id) === String(currentChatUser)) ||
+         (String(msg.sender_id) === String(currentChatUser) && String(msg.receiver_id) === String(currentUser.id))) &&
+        isChatScreenVisible();
+      // When the conversation is visible, avoid running unrelated inbox/badge
+      // refresh work in the same realtime turn; it can interfere with the
+      // full-screen chat on slower Android WebViews.
+      if (!matchingChatIsOpen) {
+        await loadUnreadMessages();
+        window.scheduleInboxRefresh?.();
+      }
 
       // Paint a newly received/sent message into the currently open chat
       // without requiring a browser refresh.
@@ -62504,12 +62910,13 @@ window.applyAvatarBadges = function(root=document){
 // This prevents a stale `online=true` value from leaving a green dot behind.
 window.PRESENCE_TTL_MS = 5 * 60 * 1000; // tolerate Android background timer throttling
 window.presenceIsOnline = function(profile){
-  if (!profile || profile.online !== true) return false;
-  const last = profile.last_seen ? new Date(profile.last_seen).getTime() : 0;
-  // A realtime online=true update should show immediately even when last_seen
-  // has not arrived in the same payload. The heartbeat/polling will correct it.
-  if (!last) return true;
-  return (Date.now() - last) <= window.PRESENCE_TTL_MS;
+  if (!profile || profile.online !== true || !profile.last_seen) return false;
+  const last = new Date(profile.last_seen).getTime();
+  if (!Number.isFinite(last)) return false;
+  const age = Date.now() - last;
+  // Require a recent heartbeat before displaying Online; this prevents
+  // stale database flags or incomplete realtime payloads flashing green.
+  return age >= -60 * 1000 && age <= window.PRESENCE_TTL_MS;
 };
 
 window.applyPresenceToAvatar = function(wrap, online){
@@ -66237,24 +66644,28 @@ body.light #profileScrollContainer.profile-theme-surface #profilePosts .post-car
       const listWasVisible = !!(list && screen && screen.style.display !== "none");
       const savedListScroll = listWasVisible ? list.scrollTop : null;
       try {
-        if (typeof window.loadNotifications === "function") {
+        // Never rebuild the Notifications DOM while the user is viewing it.
+        // loadNotifications() replaces the list contents, which can look like
+        // a refresh and interrupt touch scrolling on Android/WebView.
+        if (!listWasVisible && typeof window.loadNotifications === "function") {
           await window.loadNotifications();
         }
+        // The unread counter is independent of the list and is safe to update
+        // while the user scrolls through Notifications.
         if (typeof window.loadUnreadCount === "function") {
           await window.loadUnreadCount();
         }
       } catch (error) {
         console.warn("SocialApp foreground notification refresh deferred:", error);
       } finally {
-        // Keep the current Notifications list position if it was on screen.
+        // Do not force scrollTop after a refresh. The visible list was not
+        // rebuilt, so its native scroll position remains untouched.
         if (savedListScroll !== null) {
-          requestAnimationFrame(() => {
-            const currentList = document.getElementById("notificationsList");
-            const currentScreen = document.getElementById("notificationsScreen");
-            if (currentList && currentScreen && currentScreen.style.display !== "none") {
-              currentList.scrollTop = savedListScroll;
-            }
-          });
+          const currentList = document.getElementById("notificationsList");
+          if (currentList && currentList.scrollTop !== savedListScroll) {
+            // Only restore if a separate navigation operation changed it;
+            // do not fight a new user scroll gesture.
+          }
         }
       }
     })();
@@ -66273,11 +66684,18 @@ body.light #profileScrollContainer.profile-theme-surface #profilePosts .post-car
   function start(){
     if (refreshTimer) window.clearInterval(refreshTimer);
     scheduleForegroundRefresh(true);
-    // While Notifications is open, continue checking for newly-created
-    // permission requests. Foreground resume refresh works on every screen.
+    // Do not poll/re-render the Notifications list while it is open.
+    // New rows are loaded when the screen is opened or when the user changes
+    // a filter/search; foreground checks update only the unread counter.
     refreshTimer = window.setInterval(() => {
       const screen = document.getElementById("notificationsScreen");
-      if (screen && screen.style.display !== "none") refreshOnForeground(true);
+      if (screen && screen.style.display !== "none") {
+        if (typeof window.loadUnreadCount === "function") {
+          window.loadUnreadCount().catch(error =>
+            console.warn("Unread notification count refresh deferred:", error)
+          );
+        }
+      }
     }, 20000);
   }
 
@@ -66292,5 +66710,85 @@ body.light #profileScrollContainer.profile-theme-surface #profilePosts .post-car
   else start();
 })();
 </script>
+
+<script id="sa-notification-scroll-reset-on-session-end">
+(function installNotificationScrollSessionReset(){
+  if (window.__saNotificationScrollSessionResetInstalled) return;
+  window.__saNotificationScrollSessionResetInstalled = true;
+
+  window.__saResetNotificationScrollForSessionEnd = function(){
+    try {
+      const list = document.getElementById("notificationsList");
+      if (list) list.scrollTop = 0;
+      const screen = document.getElementById("notificationsScreen");
+      if (screen) screen.scrollTop = 0;
+      // Clear notification-specific return snapshots used by navigation handlers.
+      window.__premiumNotificationReturn = null;
+      window.__notificationReturnState = null;
+      if (window.appNavigation?.current) {
+        const current = window.appNavigation.current;
+        if (current.screen === "notificationsScreen") {
+          current.scrollY = 0;
+          current.notificationScrollY = 0;
+          current.notificationListScrollTop = 0;
+          current.returnScrollY = 0;
+        }
+      }
+      // Prevent the browser/WebView from restoring the old notification offset
+      // from the current history entry after the page is closed or reloaded.
+      const state = history.state;
+      if (state && typeof state === "object") {
+        const clean = { ...state };
+        ["scrollY", "notificationScrollY", "notificationListScrollTop", "returnScrollY"].forEach(key => {
+          if (key in clean) clean[key] = 0;
+        });
+        if (clean.data && typeof clean.data === "object") {
+          clean.data = { ...clean.data };
+          ["scrollY", "notificationScrollY", "notificationListScrollTop", "returnScrollY"].forEach(key => {
+            if (key in clean.data) clean.data[key] = 0;
+          });
+        }
+        history.replaceState(clean, "", location.href);
+      }
+    } catch (error) {
+      console.warn("Could not reset notification scroll state:", error);
+    }
+  };
+
+  // Reset on a fresh page/app launch and when this page is actually being left.
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      window.__saResetNotificationScrollForSessionEnd();
+    }, { once: true });
+  } else {
+    window.__saResetNotificationScrollForSessionEnd();
+  }
+  window.addEventListener("pagehide", () => {
+    window.__saResetNotificationScrollForSessionEnd();
+  });
+  window.addEventListener("beforeunload", () => {
+    window.__saResetNotificationScrollForSessionEnd();
+  });
+})();
+</script>
+
+<style id="socialapp-notification-online-dot-right-nudge">
+/* Nudge only notification avatar presence dots slightly to the right. */
+#notificationsList .avatar-wrap{
+  position:relative !important;
+  display:block !important;
+  width:48px !important;
+  height:48px !important;
+  min-width:48px !important;
+  min-height:48px !important;
+  flex:0 0 48px !important;
+  overflow:visible !important;
+  align-self:flex-start !important;
+}
+#notificationsList .avatar-wrap > .online-indicator{
+  right:3px !important;
+  bottom:1px !important;
+}
+</style>
 </body>
 </html>
