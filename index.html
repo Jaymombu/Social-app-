@@ -50140,88 +50140,129 @@ min-height:14px;
 // Paint a newly inserted/realtime message immediately. The normal
 // loadMessages() call can still reconcile the complete server state later,
 // but the user never has to wait for that network round-trip to see the row.
-window.appendInstantChatMessage = async function(msg) {
-  if (msg?.media_url) {
-    msg = { ...msg, media_url: await window.getAuthorizedStorageUrl("chat-media", msg.media_url, 900) };
-  }
-  const me = currentUser?.id || window.currentUser?.id || session?.user?.id || null;
-  if (!msg?.id || !me || !currentChatUser) return false;
-  if (!isChatScreenVisible()) return false;
-  if (String(msg.sender_id) !== String(me) &&
-      String(msg.sender_id) !== String(currentChatUser)) return false;
-  if (!((String(msg.sender_id) === String(me) && String(msg.receiver_id) === String(currentChatUser)) ||
-        (String(msg.sender_id) === String(currentChatUser) && String(msg.receiver_id) === String(me)))) return false;
-  if (document.getElementById(String(msg.id))) return false;
-
-  const chat = document.getElementById("chatMessages");
-  if (!chat || String(chat.dataset.chatUserId || "") !== String(currentChatUser)) return false;
-
-  const mine = String(msg.sender_id) === String(me);
-  const time = msg.created_at ? new Date(msg.created_at).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : "now";
-  const wrap = document.createElement("div");
-  wrap.dataset.instantMessage = "true";
-  wrap.style.cssText = `display:flex;justify-content:${mine ? "flex-end" : "flex-start"};margin-bottom:22px;position:relative;`;
-  const bubble = document.createElement("div");
-  bubble.id = String(msg.id);
-  bubble.className = "chatMessage instant-chat-message";
-  bubble.style.cssText = `background:${mine ? "#0084ff" : "#222"};color:white;padding:10px 12px;border-radius:18px;max-width:75%;display:flex;flex-direction:column;gap:0;position:relative;overflow:visible;`;
-
-  let media = "";
-  if (msg.media_type === "image" && msg.media_url) {
-    if (isChatViewOnceMessage(msg)) {
-      media = `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(msg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(msg.media_url))}" data-chat-media-type="image" data-message-id="${escapeHtml(String(msg.id))}" style="background:${mine ? "#0084ff" : "var(--surface-2,#222)"};color:white;"><div class="vo-icon">◉</div><div><div class="vo-title">Photo · View once</div><div class="vo-sub">${isChatViewOnceUsed(msg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`;
-    } else {
-      media = `<img src="${escapeHtml(String(msg.media_url))}" data-chat-media-open="true" data-chat-media-url="${escapeHtml(String(msg.media_url))}" data-chat-media-type="image" data-message-id="${escapeHtml(String(msg.id))}" style="max-width:100%;max-height:320px;object-fit:contain;display:block;border-radius:16px;margin-bottom:6px;cursor:pointer;">`;
-    }
-  } else if (msg.media_type === "video" && msg.media_url) {
-    if (isChatViewOnceMessage(msg)) {
-      media = `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(msg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(msg.media_url))}" data-chat-media-type="video" data-message-id="${escapeHtml(String(msg.id))}" style="background:${mine ? "#0084ff" : "var(--surface-2,#222)"};color:white;"><div class="vo-icon">▶</div><div><div class="vo-title">Video · View once</div><div class="vo-sub">${isChatViewOnceUsed(msg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`;
-    } else {
-      media = `<video src="${escapeHtml(String(msg.media_url))}" controls data-chat-media-open="true" data-chat-media-url="${escapeHtml(String(msg.media_url))}" data-chat-media-type="video" data-message-id="${escapeHtml(String(msg.id))}" style="width:100%;max-width:260px;max-height:320px;object-fit:cover;border-radius:16px;margin-bottom:6px;background:black;cursor:pointer;"></video>`;
-    }
-  }
-  const content = msg.content ? `<div style="word-break:break-word;">${escapeHtml(String(msg.content))}</div>` : "";
-  const status = mine ? `<span class="messageStatus sent">✓</span>` : "";
-  let reactionHtml = "";
-  const instantReactions = Array.isArray(msg.reactions) ? msg.reactions : [];
-  if (instantReactions.length) {
-    const mineReaction = instantReactions.slice().reverse().find(r => String(r.user_id || r.userId || r.uid) === String(me));
-    const currentReaction = mineReaction || instantReactions[instantReactions.length - 1];
-    if (currentReaction?.reaction) {
-      const reactionEmoji = escapeHtml(String(currentReaction.reaction));
-      reactionHtml = `<div class="messageReactions" style="display:flex;align-items:center;justify-content:${mine ? "flex-end" : "flex-start"};margin-top:4px;padding-left:4px;white-space:nowrap;"><div style="font-size:14px;cursor:pointer;" onclick="event.stopPropagation();showReactionDetails('${String(msg.id)}','${reactionEmoji}')">${reactionEmoji} ${instantReactions.length}</div></div>`;
-    }
-  }
-  bubble.innerHTML = `<div>${media}${content}</div>${reactionHtml}<div class="messageTime" style="display:flex;align-items:center;justify-content:flex-end;gap:4px;position:absolute;right:4px;bottom:-30px;margin:0;font-size:11px;color:var(--screen-muted,#999);white-space:nowrap;min-height:14px;">${time} ${status}</div>`;
-  wrap.appendChild(bubble);
-  const chatWasNearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 180;
-  chat.appendChild(wrap);
-
-  // A realtime INSERT must never leave the chat hidden behind the dark
-  // background. Reassert the already-open chat surface without navigating,
-  // rebuilding messages, or calling openChat().
-  const activeChatScreen = document.getElementById("chatScreen");
-  const activeAppRoot = document.getElementById("app");
-  if (String(currentChatUser) === String(msg.sender_id === me ? msg.receiver_id : msg.sender_id) &&
-      activeChatScreen && String(chat.dataset.chatUserId || "") === String(currentChatUser)) {
-    activeChatScreen.style.display = "block";
-    activeChatScreen.style.visibility = "visible";
-    activeChatScreen.style.opacity = "1";
-    activeChatScreen.style.pointerEvents = "auto";
-    activeChatScreen.style.zIndex = "5000";
-    if (activeAppRoot) {
-      activeAppRoot.style.visibility = "hidden";
-      activeAppRoot.style.opacity = "0";
-      activeAppRoot.style.pointerEvents = "none";
-    }
-    document.body.classList.add("chat-screen-active");
-    if (typeof window.hideTopBar === "function") window.hideTopBar();
+// One in-flight renderer per message ID prevents the sender path, global
+// Realtime channel, chat channel and fallback poll from appending the same
+// message concurrently (especially while a media URL is being signed).
+window.__chatInstantMessagePromises ||= new Map();
+window.appendInstantChatMessage = function(msg) {
+  const messageId = String(msg?.id || "");
+  if (!messageId) return Promise.resolve(false);
+  if (window.__chatInstantMessagePromises.has(messageId)) {
+    return window.__chatInstantMessagePromises.get(messageId);
   }
 
-  // Only follow the newest message if the reader was already near the bottom.
-  // Otherwise keep their current reading position unchanged.
-  if (chatWasNearBottom) chat.scrollTop = chat.scrollHeight;
-  return true;
+  const renderPromise = (async () => {
+    const me = currentUser?.id || window.currentUser?.id || session?.user?.id || null;
+    const chatUserId = String(currentChatUser || "");
+    const chatToken = window.__chatOpenToken;
+    if (!me || !chatUserId || !isChatScreenVisible()) return false;
+    if (String(msg.sender_id) !== String(me) && String(msg.sender_id) !== chatUserId) return false;
+    if (!((String(msg.sender_id) === String(me) && String(msg.receiver_id) === chatUserId) ||
+          (String(msg.sender_id) === chatUserId && String(msg.receiver_id) === String(me)))) return false;
+
+    const chat = document.getElementById("chatMessages");
+    if (!chat || !chat.isConnected || String(chat.dataset.chatUserId || "") !== chatUserId) return false;
+    if (document.getElementById(messageId)) return false;
+
+    // Capture the reading position BEFORE awaiting storage URL signing. Signing
+    // can take long enough for the user to scroll, and must never reset the pane.
+    const wasNearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 180;
+    const previousScrollTop = chat.scrollTop;
+    const chatBoxBefore = chat.getBoundingClientRect();
+    const anchorNode = Array.from(chat.querySelectorAll('.chatMessage[id]')).find(node => {
+      const rect = node.getBoundingClientRect();
+      return rect.bottom > chatBoxBefore.top + 1 && rect.top < chatBoxBefore.bottom - 1;
+    }) || null;
+    const anchorId = anchorNode?.id || null;
+    const anchorTop = anchorNode ? anchorNode.getBoundingClientRect().top - chatBoxBefore.top : 0;
+
+    let renderMsg = msg;
+    if (msg.media_url) {
+      try {
+        const signedUrl = await window.getAuthorizedStorageUrl("chat-media", msg.media_url, 900);
+        if (signedUrl) renderMsg = { ...msg, media_url: signedUrl };
+      } catch (error) {
+        console.warn("Could not resolve chat media URL for instant message:", error);
+      }
+    }
+
+    // A navigation or another renderer may have won while the URL was signed.
+    if (chatToken !== window.__chatOpenToken || String(currentChatUser || "") !== chatUserId ||
+        !isChatScreenVisible() || !chat.isConnected ||
+        String(chat.dataset.chatUserId || "") !== chatUserId ||
+        document.getElementById(messageId)) return false;
+
+    const mine = String(renderMsg.sender_id) === String(me);
+    const time = renderMsg.created_at ? new Date(renderMsg.created_at).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : "now";
+    const wrap = document.createElement("div");
+    wrap.dataset.instantMessage = "true";
+    wrap.style.cssText = `display:flex;justify-content:${mine ? "flex-end" : "flex-start"};margin-bottom:22px;position:relative;flex:0 0 auto;`;
+    const bubble = document.createElement("div");
+    bubble.id = messageId;
+    bubble.className = "chatMessage instant-chat-message";
+    bubble.style.cssText = `background:${mine ? "#0084ff" : "#222"};color:white;padding:10px 12px;border-radius:18px;max-width:75%;display:flex;flex-direction:column;gap:0;position:relative;overflow:visible;`;
+
+    let media = "";
+    if (renderMsg.media_type === "image" && renderMsg.media_url) {
+      if (isChatViewOnceMessage(renderMsg)) {
+        media = `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(renderMsg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="image" data-message-id="${escapeHtml(messageId)}" style="background:${mine ? "#0084ff" : "var(--surface-2,#222)"};color:white;"><div class="vo-icon">◉</div><div><div class="vo-title">Photo · View once</div><div class="vo-sub">${isChatViewOnceUsed(renderMsg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`;
+      } else {
+        media = `<img src="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-open="true" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="image" data-message-id="${escapeHtml(messageId)}" style="max-width:100%;max-height:320px;object-fit:contain;display:block;border-radius:16px;margin-bottom:6px;cursor:pointer;">`;
+      }
+    } else if (renderMsg.media_type === "video" && renderMsg.media_url) {
+      if (isChatViewOnceMessage(renderMsg)) {
+        media = `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(renderMsg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="video" data-message-id="${escapeHtml(messageId)}" style="background:${mine ? "#0084ff" : "var(--surface-2,#222)"};color:white;"><div class="vo-icon">▶</div><div><div class="vo-title">Video · View once</div><div class="vo-sub">${isChatViewOnceUsed(renderMsg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`;
+      } else {
+        media = `<video src="${escapeHtml(String(renderMsg.media_url))}" controls data-chat-media-open="true" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="video" data-message-id="${escapeHtml(messageId)}" style="width:100%;max-width:260px;max-height:320px;object-fit:cover;border-radius:16px;margin-bottom:6px;background:black;cursor:pointer;"></video>`;
+      }
+    }
+    const content = renderMsg.content ? `<div style="word-break:break-word;">${escapeHtml(String(renderMsg.content))}</div>` : "";
+    const status = mine ? (renderMsg.seen ? `<span class="messageStatus seen">✓✓</span>` : renderMsg.delivered ? `<span class="messageStatus delivered">✓✓</span>` : `<span class="messageStatus sent">✓</span>`) : "";
+    let reactionHtml = "";
+    const instantReactions = Array.isArray(renderMsg.reactions) ? renderMsg.reactions : [];
+    if (instantReactions.length) {
+      const mineReaction = instantReactions.slice().reverse().find(r => String(r.user_id || r.userId || r.uid) === String(me));
+      const currentReaction = mineReaction || instantReactions[instantReactions.length - 1];
+      if (currentReaction?.reaction) {
+        const reactionEmoji = escapeHtml(String(currentReaction.reaction));
+        reactionHtml = `<div class="messageReactions" style="display:flex;align-items:center;justify-content:${mine ? "flex-end" : "flex-start"};margin-top:4px;padding-left:4px;white-space:nowrap;"><div style="font-size:14px;cursor:pointer;" onclick="event.stopPropagation();showReactionDetails('${messageId}','${reactionEmoji}')">${reactionEmoji} ${instantReactions.length}</div></div>`;
+      }
+    }
+    bubble.innerHTML = `<div>${media}${content}</div>${reactionHtml}<div class="messageTime" style="display:flex;align-items:center;justify-content:flex-end;gap:4px;position:absolute;right:4px;bottom:-30px;margin:0;font-size:11px;color:var(--screen-muted,#999);white-space:nowrap;min-height:14px;">${time} ${status}</div>`;
+    wrap.appendChild(bubble);
+    chat.appendChild(wrap);
+
+    // Do not hide/re-layer the app root here. The chat is already the active
+    // screen; changing its ancestor visibility during an INSERT can blank the
+    // WebView. Preserve the exact visible message for readers away from bottom.
+    const restoreChatPosition = () => {
+      if (!chat.isConnected || chatToken !== window.__chatOpenToken || String(currentChatUser || "") !== chatUserId) return;
+      if (wasNearBottom) {
+        chat.scrollTop = chat.scrollHeight;
+        return;
+      }
+      if (anchorId) {
+        const anchor = document.getElementById(anchorId);
+        if (anchor && chat.contains(anchor)) {
+          const box = chat.getBoundingClientRect();
+          const nowTop = anchor.getBoundingClientRect().top - box.top;
+          chat.scrollTop += nowTop - anchorTop;
+          return;
+        }
+      }
+      chat.scrollTop = previousScrollTop;
+    };
+    requestAnimationFrame(restoreChatPosition);
+    return true;
+  })().catch(error => {
+    console.warn("Instant chat message render failed:", error);
+    return false;
+  }).finally(() => {
+    window.__chatInstantMessagePromises.delete(messageId);
+  });
+
+  window.__chatInstantMessagePromises.set(messageId, renderPromise);
+  return renderPromise;
 };
 
 window.jumpToMessage = function(messageId) {
@@ -50705,7 +50746,7 @@ await supabase
 
   // Render the confirmed message in place. Do not reload the whole chat:
   // realtime/status sync will reconcile delivery state without replacing bubbles.
-  await window.appendInstantChatMessage?.(insertedMessage);
+  window.appendInstantChatMessage?.(insertedMessage);
 
   // Clear the composer immediately after the database confirms the send.
   input.value = "";
@@ -51068,9 +51109,11 @@ function startOpenChatMessageSync(userId) {
           reactions:message_reactions(user_id,reaction)
         `)
         .or(`and(sender_id.eq.${myId},receiver_id.eq.${userId}),and(sender_id.eq.${userId},receiver_id.eq.${myId})`)
-        .order("created_at", { ascending: true });
+        .order("created_at", { ascending: false })
+        .limit(50);
 
       if (error || !Array.isArray(data)) return;
+      data.reverse();
       if (
         String(currentChatUser || "") !== String(userId) ||
         chatToken !== window.__chatOpenToken ||
@@ -51100,7 +51143,7 @@ function startOpenChatMessageSync(userId) {
       syncInProgress = false;
       window.__chatIncrementalRefreshInProgress = false;
     }
-  }, 900);
+  }, 4000);
 }
 
 function listenForSeenMessages(userId) {
