@@ -5062,6 +5062,8 @@ body.dark #chatMessages .chat-reply-media-preview > div[style*="background:rgba(
   text-indent:0 !important;
 }
 .verified-badge::before{content:"✓" !important;}
+/* Do not reveal a blue tick until the server has resolved whether this account is Premium. */
+.verified-badge[data-premium-account-user-id]:not([data-premium-badge-ready="true"]){visibility:hidden !important;}
 /* Premium accounts reuse the verified-badge position, transforming it into a crown. */
 .verified-badge.socialapp-premium-account-mark{
   width:19px !important;height:19px !important;min-width:19px !important;
@@ -7013,24 +7015,44 @@ touch-action:pan-y;
 (function(){
   window.socialAppPremiumAccountCache = window.socialAppPremiumAccountCache || new Map();
   window.socialAppHydratePremiumAccountBadge = async function(badge, userId){
-    if(!badge || !userId || !window.supabase) return;
+    if(!badge || !userId) return;
     const id = String(userId);
     const apply = active => {
       badge.classList.toggle("socialapp-premium-account-mark", !!active);
       badge.setAttribute("aria-label", active ? "Active SocialApp Premium subscription" : "Verified");
       if(active) badge.setAttribute("title", "Active SocialApp Premium subscription"); else badge.removeAttribute("title");
+      badge.dataset.premiumBadgeReady = "true";
     };
     const cache = window.socialAppPremiumAccountCache;
     const cached = cache.get(id);
     if(cached && cached.expiresAt > Date.now()){ apply(cached.active === true); return; }
     let active = false;
+    let serverResolved = false;
     try {
       const {data,error} = await window.supabase.rpc("is_user_premium_account", {target_user_id:id});
       if(error) throw error;
       const v = Array.isArray(data) ? data[0] : data;
       active = v === true || v === "true" || v?.is_user_premium_account === true || v?.is_user_premium_account === "true";
+      serverResolved = true;
     } catch(e) { console.warn("Could not verify Premium account badge:", e); }
-    cache.set(id,{active,expiresAt:Date.now()+60000}); apply(active);
+    // Match the profile's session-scoped check for the signed-in user's own account.
+    if(!active){
+      try {
+        const {data:authResult} = await window.supabase.auth.getUser();
+        if(authResult?.user && String(authResult.user.id) === id){
+          const {data:ownStatus,error:ownError} = await window.supabase.rpc("has_active_premium_subscription");
+          if(!ownError){
+            active = ownStatus === true || ownStatus === "true" || ownStatus?.has_active_premium_subscription === true || ownStatus?.has_active_premium_subscription === "true";
+            serverResolved = true;
+          }
+        }
+      } catch(ownError) { console.warn("Could not verify own Premium account badge:", ownError); }
+    }
+    // Fail closed: if neither authoritative check completed, keep the badge hidden
+    // rather than briefly or incorrectly showing the ordinary blue verification tick.
+    if(!serverResolved) return;
+    cache.set(id,{active,expiresAt:Date.now()+30000});
+    apply(active);
   };
 })();
 </script>
@@ -13280,7 +13302,7 @@ const isOwner =
           ${
             profileVerified
               ? `
-                <span class="verified-badge" aria-label="Verified"></span>
+                <span class="verified-badge" data-premium-account-user-id="${post.user_id || ''}" aria-label="Verified"></span>
               `
               : ""
           }
@@ -13487,9 +13509,11 @@ try {
         if (!mark && nameContainer) {
           mark = document.createElement("span");
           mark.className = "verified-badge";
+          mark.dataset.premiumAccountUserId = accountUserId;
           nameContainer.appendChild(mark);
         }
         if (mark) {
+          mark.dataset.premiumAccountUserId = accountUserId;
           mark.classList.add("socialapp-premium-account-mark");
           mark.setAttribute("aria-label", "Active SocialApp Premium subscription");
           mark.setAttribute("title", "Active SocialApp Premium subscription");
@@ -31940,7 +31964,7 @@ window.openProfile = async function (
                     ${
                         (profileHasActivePremium || profile.verified)
                             ? `
-                    <span class="verified-badge${profileHasActivePremium ? ' socialapp-premium-account-mark' : ''}" aria-label="${profileHasActivePremium ? 'Active SocialApp Premium subscription' : 'Verified'}"${profileHasActivePremium ? ' title="Active SocialApp Premium subscription"' : ''}></span>
+                    <span class="verified-badge${profileHasActivePremium ? ' socialapp-premium-account-mark' : ''}" data-premium-account-user-id="${userId || ''}" aria-label="${profileHasActivePremium ? 'Active SocialApp Premium subscription' : 'Verified'}"${profileHasActivePremium ? ' title="Active SocialApp Premium subscription"' : ''}></span>
                     `
                             : ""
                     }
@@ -45962,7 +45986,7 @@ const results = [
       ${
         user.verified
           ? `
-            <span class="verified-badge" aria-label="Verified"></span>
+            <span class="verified-badge" data-premium-account-user-id="${user.id || ''}" aria-label="Verified"></span>
           `
           : ""
       }
@@ -46260,12 +46284,15 @@ window.applySearchProfileUpdate = function(user) {
     if (nameEl) {
       nameEl.textContent = user.name || "User";
       if (user.verified) {
-        if (!nameEl.querySelector('.verified-badge')) {
-          const badge = document.createElement('span');
+        let badge = nameEl.querySelector('.verified-badge');
+        if (!badge) {
+          badge = document.createElement('span');
           badge.className = 'verified-badge';
-          badge.setAttribute('aria-label','Verified');
           nameEl.appendChild(badge);
         }
+        badge.dataset.premiumAccountUserId = String(user.id || id);
+        badge.setAttribute('aria-label','Verified');
+        window.socialAppHydratePremiumAccountBadge?.(badge, badge.dataset.premiumAccountUserId);
       } else {
         nameEl.querySelectorAll('.verified-badge').forEach(b => b.remove());
       }
@@ -64334,7 +64361,7 @@ window.reportComment=id=>window.submitUserReport("comment",id);
     if(!root || root.nodeType !== 1) return;
     const nodes=[]; if(root.matches && root.matches('.verified-badge[data-premium-account-user-id]')) nodes.push(root);
     if(root.querySelectorAll) nodes.push(...root.querySelectorAll('.verified-badge[data-premium-account-user-id]'));
-    nodes.forEach(el=>{ if(el.dataset.premiumBadgeHydrationStarted) return; el.dataset.premiumBadgeHydrationStarted='1'; window.socialAppHydratePremiumAccountBadge?.(el,el.dataset.premiumAccountUserId); });
+    nodes.forEach(el=>{ if(el.dataset.premiumBadgeHydrationStarted === (el.dataset.premiumAccountUserId || '1')) return; el.dataset.premiumBadgeHydrationStarted=el.dataset.premiumAccountUserId || '1'; window.socialAppHydratePremiumAccountBadge?.(el,el.dataset.premiumAccountUserId); });
   }
   document.addEventListener('DOMContentLoaded',()=>{scan(document.documentElement); new MutationObserver(ms=>ms.forEach(m=>m.addedNodes.forEach(n=>scan(n)))).observe(document.documentElement,{childList:true,subtree:true});});
   if(document.readyState!=='loading'){scan(document.documentElement); new MutationObserver(ms=>ms.forEach(m=>m.addedNodes.forEach(n=>scan(n)))).observe(document.documentElement,{childList:true,subtree:true});}
