@@ -7825,7 +7825,7 @@ window.__socialAppStopAuthenticatedWork = async function () {
   window.__socialAppLogoutInProgress = true;
   window.__socialAppResetTopbarForSignedOut?.();
   window.__socialAppSetTopbarAuthState?.(false);
-  window.__socialAppAccountWorkGeneration++;
+  const logoutCleanupGeneration = ++window.__socialAppAccountWorkGeneration;
 
   // Stop known account-scoped polling/heartbeat timers.
   const intervalNames = [
@@ -7892,6 +7892,14 @@ window.__socialAppStopAuthenticatedWork = async function () {
     }));
     await Promise.race([channelCleanup, new Promise(resolve => setTimeout(resolve, 1200))]);
   } catch (e) { console.warn('Realtime cleanup during logout:', e); }
+
+  // A new sign-in may complete while Realtime channels are being closed.
+  // Never let this older logout task clear the newly signed-in user's screens,
+  // caches, or in-memory state after the login has started.
+  if (logoutCleanupGeneration !== window.__socialAppAccountWorkGeneration) {
+    console.log('Skipping stale logout cleanup after a newer sign-in.');
+    return;
+  }
 
   // Clear account-bound in-memory state.
   try {
@@ -7960,6 +7968,15 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
 
   session = newSession;
   currentUser = newSession?.user || null;
+
+  // Invalidate any asynchronous SIGNED_OUT cleanup immediately. That cleanup
+  // can still be waiting for Realtime shutdown; without this generation bump,
+  // it may finish after login and remove Search/Inbox/Notifications that were
+  // recreated for the new authenticated session.
+  if (event === "SIGNED_IN" && currentUser) {
+    window.__socialAppAccountWorkGeneration =
+      (window.__socialAppAccountWorkGeneration || 0) + 1;
+  }
 
   // A password/Google login may establish the Supabase session before the
   // required MFA step is complete. Remove the signed-out cover immediately
@@ -8165,9 +8182,17 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
 
       await startApp();
 
-      // Keep Home selected once the fresh authenticated shell is ready.
-      window.setActiveTopButton?.("homeBtn");
-      window.updateDefaultNavigation?.("app");
+      // Keep the destination selected if the user navigated while the
+      // asynchronous authenticated Home rebuild was still running. A fresh
+      // login starts at Home, but a screen opened during this rebuild wins.
+      const destinationAfterLogin =
+        window.appNavigation?.current?.screen || "app";
+      if (destinationAfterLogin === "app") {
+        window.setActiveTopButton?.("homeBtn");
+        window.updateDefaultNavigation?.("app");
+      } else {
+        window.updateDefaultNavigation?.(destinationAfterLogin);
+      }
 
       // attachEvents() may be guarded to run once per document. Reinstall the
       // current composer controls explicitly after every fresh authenticated build.
@@ -8227,9 +8252,20 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
         // Notifications, Search, or another screen while it is finishing.
         // An unconditional second cleanup here used to hide that newly opened
         // screen, producing the blank-page symptom after login.
+        // The URL is the most reliable signal during the short interval in
+        // which the browser route has changed but appNavigation.current has
+        // not yet caught up. Never let post-login cleanup hide a destination
+        // that is already represented by a non-Home hash (for example
+        // #searchScreen, #inboxScreen, or #notificationsScreen).
+        const routeScreen = String(window.location.hash || "")
+          .replace(/^#/, "")
+          .split("?")[0];
+        const hasExplicitNonHomeRoute =
+          !!routeScreen && routeScreen !== "app";
         const navigationStillOnHome =
-          !window.appNavigation?.current?.screen ||
-          window.appNavigation.current.screen === "app";
+          !hasExplicitNonHomeRoute &&
+          (!window.appNavigation?.current?.screen ||
+            window.appNavigation.current.screen === "app");
         if (navigationStillOnHome) {
           document.querySelectorAll("#profileSettingsScreen, #profileScreen, #chatScreen, #inboxScreen, #notificationsScreen, #searchScreen, #commentsScreen, #mediaViewer, #accountSecuritySettingsScreen, #socialAppPremiumScreen").forEach(el => {
             el.style.setProperty("display", "none", "important");
@@ -8284,11 +8320,15 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
       window.__authAppRefreshInProgress = false;
 
       requestAnimationFrame(() => {
-        window.scrollTo({
-          top: 0,
-          left: 0,
-          behavior: "auto"
-        });
+        // Only reset document scroll if the user is still on Home. A fixed
+        // destination screen may have its own scroll container.
+        if ((window.appNavigation?.current?.screen || "app") === "app") {
+          window.scrollTo({
+            top: 0,
+            left: 0,
+            behavior: "auto"
+          });
+        }
       });
     }
 
@@ -46452,6 +46492,23 @@ if (topBar && !topBar.__socialAppAuthGateInstalled) {
     session = freshSession;
     currentUser = freshSession?.user || null;
 
+    // A stale signed-out cover can survive a successful login when the auth
+    // callback was missed during a token refresh/resume. It sits above Search,
+    // Inbox and Notifications (their z-index is lower), leaving a white blank
+    // page while the top bar remains visible. A fresh, authoritative Supabase
+    // session is sufficient proof to remove only that obsolete cover.
+    if (currentUser?.id) {
+      const staleSignedOutCover = document.getElementById("socialAppSignedOutScreen");
+      if (staleSignedOutCover) {
+        staleSignedOutCover.hidden = true;
+        staleSignedOutCover.setAttribute("aria-hidden", "true");
+        staleSignedOutCover.style.setProperty("display", "none", "important");
+        staleSignedOutCover.style.setProperty("pointer-events", "none", "important");
+        staleSignedOutCover.remove();
+      }
+      topBar?.removeAttribute("data-auth-state");
+    }
+
     if (!currentUser?.id) {
       window.__socialAppSetTopbarAuthState(false);
       if (typeof window.openSocialAuth === "function") {
@@ -47000,11 +47057,21 @@ try {
 
 
   // ===================================================
-  // HOME ACTIVE
+  // ACTIVE TOP-BAR DESTINATION
   // ===================================================
+  // startApp() can finish after the user has already opened Search, Chat,
+  // Notifications, or Profile. Never let this delayed Home render overwrite
+  // the destination selected by the central navigation controller.
 
-  if (typeof setActiveTopButton === "function") {
-    setActiveTopButton("homeBtn");
+  const destinationAfterStart =
+    window.appNavigation?.current?.screen || "app";
+
+  if (destinationAfterStart === "app") {
+    if (typeof setActiveTopButton === "function") {
+      setActiveTopButton("homeBtn");
+    }
+  } else if (typeof window.updateDefaultNavigation === "function") {
+    window.updateDefaultNavigation(destinationAfterStart);
   }
 
 
@@ -56914,10 +56981,14 @@ window.showScreen = function (id, display = "flex") {
     return false;
   }
 
-  screen.style.display = display;
-  screen.style.visibility = "visible";
-  screen.style.opacity = "1";
-  screen.style.pointerEvents = "auto";
+  // Authentication cleanup can mark secondary screens with
+  // `display:none !important`. A normal inline assignment cannot override
+  // that declaration, so the screen remains invisible even though its URL
+  // and selected top-bar icon change. Re-open screens with explicit priority.
+  screen.style.setProperty("display", display, "important");
+  screen.style.setProperty("visibility", "visible", "important");
+  screen.style.setProperty("opacity", "1", "important");
+  screen.style.setProperty("pointer-events", "auto", "important");
 
   // Apply top-bar visibility on every screen transition so delayed
   // restoreTopBar() calls cannot expose it on Profile/Settings/Notifications.
