@@ -6283,7 +6283,7 @@ padding:8px;
   z-index:4000;
   display:none;
   flex-direction:column;
-  padding-top:60px;
+  padding-top:0;
   box-sizing:border-box;
 ">
 
@@ -7792,13 +7792,20 @@ window.__socialAppAccountWorkGeneration = window.__socialAppAccountWorkGeneratio
 // Remove every transient account screen at logout and before a fresh login.
 // Keep the persistent Home root, top bar, and signed-out/login surfaces.
 window.__socialAppClearTransientScreens = function () {
+  // These three screens are permanent HTML shells, not disposable account
+  // screens. Removing them at logout makes them impossible to reopen after the
+  // next login because their open functions expect the original DOM nodes.
+  // Keep the shells mounted, hide them, and clear only their account data.
+  const persistentScreenIds = new Set([
+    'searchScreen', 'inboxScreen', 'notificationsScreen', 'mediaViewer'
+  ]);
   const transientScreenIds = [
-    'profileSettingsScreen', 'profileScreen', 'searchScreen', 'notificationsScreen',
-    'inboxScreen', 'chatScreen', 'storyViewer', 'commentsScreen', 'mediaViewer',
-    'nestedAvatarViewer', 'editProfileScreen', 'languageSettingsScreen',
-    'privacySettingsScreen', 'followRequestsScreen', 'savedPostsScreen',
-    'subscriptionHistorySettingsScreen', 'accountSecuritySettingsScreen',
-    'adminPanelScreen', 'appAppearanceSettingsScreen', 'socialAppPremiumScreen',
+    'profileSettingsScreen', 'profileScreen', 'chatScreen', 'storyViewer',
+    'commentsScreen', 'nestedAvatarViewer', 'editProfileScreen',
+    'languageSettingsScreen', 'privacySettingsScreen', 'followRequestsScreen',
+    'savedPostsScreen', 'subscriptionHistorySettingsScreen',
+    'accountSecuritySettingsScreen', 'adminPanelScreen',
+    'appAppearanceSettingsScreen', 'socialAppPremiumScreen',
     'accountRestrictedScreen'
   ];
   transientScreenIds.forEach(id => {
@@ -7806,8 +7813,38 @@ window.__socialAppClearTransientScreens = function () {
   });
   try {
     document.querySelectorAll('.modal,.screen,.page-screen,[data-account-screen="true"]').forEach(el => {
-      if (el.id !== 'topBar' && el.id !== 'app' && el.id !== 'socialAppSignedOutScreen' && el.id !== 'socialAuthOverlay') el.remove();
+      if (el.id !== 'topBar' && el.id !== 'app' && el.id !== 'socialAppSignedOutScreen' && el.id !== 'socialAuthOverlay' && !persistentScreenIds.has(el.id)) el.remove();
     });
+    // Reset the persistent screen shells without destroying their controls or
+    // event handlers. They will be populated again by their normal open flows.
+    persistentScreenIds.forEach(id => {
+      const screen = document.getElementById(id);
+      if (!screen) return;
+      screen.hidden = false;
+      screen.style.setProperty('display', 'none', 'important');
+      screen.style.setProperty('visibility', 'hidden', 'important');
+      screen.style.setProperty('opacity', '0', 'important');
+      screen.style.setProperty('pointer-events', 'none', 'important');
+    });
+    document.getElementById('inboxList')?.replaceChildren();
+    document.getElementById('notificationsList')?.replaceChildren();
+    document.getElementById('searchResults')?.replaceChildren();
+    // mediaViewer is a permanent shell used by post and avatar media taps.
+    // Keep its DOM/event handlers across logout, but erase any previous
+    // account's media and return it to a safely hidden state.
+    const persistentMediaViewer = document.getElementById('mediaViewer');
+    if (persistentMediaViewer) {
+      persistentMediaViewer.hidden = false;
+      persistentMediaViewer.style.setProperty('display', 'none', 'important');
+      persistentMediaViewer.style.setProperty('visibility', 'hidden', 'important');
+      persistentMediaViewer.style.setProperty('opacity', '0', 'important');
+      persistentMediaViewer.style.setProperty('pointer-events', 'none', 'important');
+      document.getElementById('mediaContainer')?.replaceChildren();
+    }
+    const searchInput = document.getElementById('userSearchInput');
+    if (searchInput) searchInput.value = '';
+    const notificationSearch = document.getElementById('notificationSearch');
+    if (notificationSearch) notificationSearch.value = '';
   } catch (_) {}
   try {
     document.querySelectorAll('.modal-open,.no-scroll,.scroll-locked,.profile-open,.screen-open').forEach(el => {
@@ -8008,6 +8045,22 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
   }
 
   if (event === "SIGNED_OUT") {
+    // A signed-out Home always starts on Explore; never carry the last
+    // account's Following selection onto the login screen or next account.
+    activeTab = "explore";
+    try { localStorage.removeItem("socialAppActiveHomeTab"); } catch (e) {}
+    const signedOutExplore = document.getElementById("tab-explore");
+    const signedOutFollowing = document.getElementById("tab-following");
+    signedOutExplore?.classList.add("active-tab");
+    signedOutFollowing?.classList.remove("active-tab");
+    [signedOutExplore, signedOutFollowing].forEach(tab => {
+      if (!tab) return;
+      tab.setAttribute("aria-disabled", "true");
+      tab.setAttribute("tabindex", "-1");
+      tab.style.pointerEvents = "none";
+      tab.style.opacity = "0.42";
+      tab.style.cursor = "not-allowed";
+    });
     // Invalidate every browser-history entry from the account being closed.
     window.__socialAppResetHistoryBoundary?.();
     window.__socialAppMfaVerifiedForSession = false;
@@ -8477,6 +8530,8 @@ window.logout = async function () {
   // Clear local references and navigation regardless of network outcome.
   currentUser = null;
   session = null;
+  activeTab = "explore";
+  try { localStorage.removeItem("socialAppActiveHomeTab"); } catch (e) {}
   window.__appStarted = false;
   window.__authAppRefreshInProgress = false;
   window.__socialAppMfaVerifiedForSession = false;
@@ -13918,14 +13973,13 @@ window.loadPosts = async function (forceRefresh = false) {
     return;
   }
 
+  // A Following feed contains the current user's own posts plus posts
+  // from accounts the current user follows. Do not include followers who
+  // are not followed back; that made Following look too similar to Explore.
   const visibleUserIds = new Set([userId]);
-
   (follows || []).forEach(follow => {
-    if (String(follow.follower_id) === String(userId)) {
+    if (String(follow.follower_id) === String(userId) && follow.following_id) {
       visibleUserIds.add(follow.following_id);
-    }
-    if (String(follow.following_id) === String(userId)) {
-      visibleUserIds.add(follow.follower_id);
     }
   });
 
@@ -44361,51 +44415,80 @@ window.socialForgotSubmit=async e=>{e.preventDefault();try{socialAuthBusy(true);
 window.socialUpdatePasswordSubmit=async e=>{e.preventDefault();const p1=authNewPassword.value,p2=authNewPassword2.value;if(p1.length<6)return renderSocialAuth("Password must be at least 6 characters.");if(p1!==p2)return renderSocialAuth("Passwords do not match.");try{socialAuthBusy(true);const {error}=await supabase.auth.updateUser({password:p1});if(error)throw error;socialAuthBusy(false);renderSocialAuth("Your password has been updated successfully.","success");setTimeout(closeSocialAuth,1200);}catch(err){socialAuthBusy(false);renderSocialAuth(err.message||"Could not update the password.");}};
 window.socialGoogleLogin=async()=>{try{socialAuthBusy(true);const {error}=await supabase.auth.signInWithOAuth({provider:"google",options:{redirectTo:location.href.split("#")[0]}});if(error)throw error;}catch(err){socialAuthBusy(false);renderSocialAuth(err.message||"Google login failed.");}};
 
+// Rebind only the Home feed tabs whenever startApp rebuilds #app.
+// The rest of attachEvents remains one-time because it installs document-wide
+// listeners; these two buttons are replaced with fresh DOM nodes after login.
+window.bindSocialAppFeedTabs = function () {
+  const exploreTab = document.getElementById("tab-explore");
+  const followingTab = document.getElementById("tab-following");
+  if (!exploreTab || !followingTab) return false;
+
+  // Signed-out visitors may see the Home login panel, but feed tabs must stay
+  // locked just like the authenticated top-bar destinations. Always reset the
+  // remembered selection to Explore while no account session exists.
+  const feedTabsLocked = !session?.user;
+  if (feedTabsLocked) {
+    activeTab = "explore";
+    try { localStorage.removeItem("socialAppActiveHomeTab"); } catch (e) {}
+  }
+  [exploreTab, followingTab].forEach(tab => {
+    tab.setAttribute("aria-disabled", feedTabsLocked ? "true" : "false");
+    tab.setAttribute("tabindex", feedTabsLocked ? "-1" : "0");
+    tab.style.pointerEvents = feedTabsLocked ? "none" : "auto";
+    tab.style.opacity = feedTabsLocked ? "0.42" : "1";
+    tab.style.cursor = feedTabsLocked ? "not-allowed" : "pointer";
+    tab.classList.toggle("feed-tab-locked", feedTabsLocked);
+  });
+  exploreTab.classList.toggle("active-tab", activeTab === "explore");
+  followingTab.classList.toggle("active-tab", !feedTabsLocked && activeTab === "following");
+
+  exploreTab.onclick = () => {
+    if (!session?.user) return;
+    activeTab = "explore";
+    try { localStorage.setItem("socialAppActiveHomeTab", "explore"); } catch (e) {}
+    exploreTab.classList.add("active-tab");
+    followingTab.classList.remove("active-tab");
+
+    if (Array.isArray(window.feedCache?.explore)) {
+      window.postsState = window.feedCache.explore;
+      renderFeed(window.postsState);
+      const postsDiv = document.getElementById("posts");
+      if (postsDiv) postsDiv.dataset.renderedTab = "explore";
+      observeVideos();
+    } else {
+      window.loadPosts();
+    }
+  };
+
+  followingTab.onclick = () => {
+    if (!session?.user) return;
+    activeTab = "following";
+    try { localStorage.setItem("socialAppActiveHomeTab", "following"); } catch (e) {}
+    followingTab.classList.add("active-tab");
+    exploreTab.classList.remove("active-tab");
+
+    // Following is refreshed on entry so changes to follow relationships are
+    // reflected immediately; Explore remains cached for fast switching back.
+    if (window.feedCache) window.feedCache.following = null;
+    const postsDiv = document.getElementById("posts");
+    if (postsDiv) {
+      postsDiv.dataset.renderedTab = "loading-following";
+      postsDiv.innerHTML = '<div class="feed-loading" style="padding:24px;text-align:center">Loading posts from accounts you follow…</div>';
+    }
+    window.loadPosts();
+  };
+  return true;
+};
+
 function attachEvents() {
 
     if (window.commentEventsAttached) {
+        window.bindSocialAppFeedTabs?.();
         return;
     }
 
     window.commentEventsAttached = true;
-
-  const exploreTab = document.getElementById("tab-explore");
-  const followingTab = document.getElementById("tab-following");
-
-  if (exploreTab && followingTab) {
-
-    exploreTab.onclick = () => {
-      activeTab = "explore";
-      try { localStorage.setItem("socialAppActiveHomeTab", "explore"); } catch (e) {}
-
-      exploreTab.classList.add("active-tab");
-      followingTab.classList.remove("active-tab");
-
-      if (Array.isArray(window.feedCache?.explore)) {
-        window.postsState = window.feedCache.explore;
-        renderFeed(window.postsState);
-        observeVideos();
-      } else {
-        loadPosts();
-      }
-    };
-
-    followingTab.onclick = () => {
-      activeTab = "following";
-      try { localStorage.setItem("socialAppActiveHomeTab", "following"); } catch (e) {}
-
-      followingTab.classList.add("active-tab");
-      exploreTab.classList.remove("active-tab");
-
-      if (Array.isArray(window.feedCache?.following)) {
-        window.postsState = window.feedCache.following;
-        renderFeed(window.postsState);
-        observeVideos();
-      } else {
-        loadPosts();
-      }
-    };
-  }
+    window.bindSocialAppFeedTabs?.();
 
   const postBtn = document.getElementById("postBtn");
   if (postBtn) {
@@ -45425,6 +45508,57 @@ const results =
     );
 };
 
+// Account-isolated search storage. Each signed-in user gets a separate namespace.
+window.socialAppSearchStorageKey = function (key) {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.id)
+    ? String(currentUser.id) : "guest";
+  return `socialapp:${uid}:${key}`;
+};
+window.readSocialAppSearchList = function (key) {
+  try { return JSON.parse(localStorage.getItem(window.socialAppSearchStorageKey(key)) || "[]"); }
+  catch (_) { return []; }
+};
+window.writeSocialAppSearchList = function (key, value) {
+  localStorage.setItem(window.socialAppSearchStorageKey(key), JSON.stringify(value));
+};
+// Supabase-backed search history. RLS on public.search_history scopes every
+// read/write to auth.uid(); local storage is retained only as a temporary cache.
+window.loadSocialAppSearchHistory = async function () {
+  const client = window.supabase;
+  if (!client) return window.readSocialAppSearchList("searchTerms");
+  const { data: authData, error: authError } = await client.auth.getUser();
+  const user = authData?.user;
+  if (authError || !user) return [];
+  const { data, error } = await client
+    .from("search_history")
+    .select("search_term, searched_at")
+    .eq("user_id", user.id)
+    .order("searched_at", { ascending: false })
+    .limit(50);
+  if (error) {
+    console.warn("Could not load Supabase search history:", error);
+    return window.readSocialAppSearchList("searchTerms");
+  }
+  const items = (data || []).map(row => ({ term: row.search_term, searched_at: row.searched_at }));
+  window.writeSocialAppSearchList("searchTerms", items);
+  return items;
+};
+window.recordSearchTerm = async function (value) {
+  const term = String(value || "").trim().slice(0, 200);
+  if (!term) return;
+  const client = window.supabase;
+  if (!client) return;
+  const { data: authData, error: authError } = await client.auth.getUser();
+  const user = authData?.user;
+  if (authError || !user) return;
+  const { error } = await client.from("search_history").upsert({
+    user_id: user.id,
+    search_term: term,
+    searched_at: new Date().toISOString()
+  }, { onConflict: "user_id,search_term_normalized" });
+  if (error) console.warn("Could not save Supabase search history:", error);
+};
+
 window.saveRecentSearch = function (
   id,
   name,
@@ -45435,7 +45569,7 @@ window.saveRecentSearch = function (
 ) {
 
   let recent = JSON.parse(
-    localStorage.getItem("recentSearches") || "[]"
+    localStorage.getItem(window.socialAppSearchStorageKey("recentSearches")) || "[]"
   );
 
   id = String(id || "");
@@ -45456,7 +45590,7 @@ window.saveRecentSearch = function (
   recent = recent.slice(0, 10);
 
   localStorage.setItem(
-    "recentSearches",
+    window.socialAppSearchStorageKey("recentSearches"),
     JSON.stringify(recent)
   );
 };
@@ -45499,16 +45633,20 @@ window.searchUsers = async function () {
 
   const text = document.getElementById("userSearchInput").value.trim();
   
-  localStorage.setItem("lastUserSearch", text);
+  localStorage.setItem(window.socialAppSearchStorageKey("lastUserSearch"), text);
+  if (window.__socialAppSearchTermTimer) clearTimeout(window.__socialAppSearchTermTimer);
+  if (text) {
+    window.__socialAppSearchTermTimer = setTimeout(() => window.recordSearchTerm(text), 800);
+  }
 
 if (!text) {
 
   const recent = JSON.parse(
-    localStorage.getItem("recentSearches") || "[]"
+    localStorage.getItem(window.socialAppSearchStorageKey("recentSearches")) || "[]"
   );
   
   const pinned = JSON.parse(
-  localStorage.getItem("pinnedSearches") || "[]"
+  localStorage.getItem(window.socialAppSearchStorageKey("pinnedSearches")) || "[]"
 );
 
 recent.sort((a,b)=>{
@@ -45520,7 +45658,16 @@ recent.sort((a,b)=>{
   
   const container = document.getElementById("searchResults");
 
+const searchTerms = window.readSocialAppSearchList("searchTerms");
 container.innerHTML = `
+${searchTerms.length ? `
+<div style="padding:12px;border-bottom:1px solid #222;background:#0f0f0f;">
+  <div style="display:flex;justify-content:space-between;align-items:center;color:white;font-weight:bold;margin-bottom:8px;">
+    Your Search History
+    <button onclick="clearSearchTermHistory()" style="background:none;border:0;color:#1d9bf0;">Clear</button>
+  </div>
+  ${searchTerms.map(item => `<button type="button" onclick="useSearchTerm(${JSON.stringify(item.term).replace(/</g,'\\u003c')})" style="display:inline-block;margin:3px;padding:7px 10px;border-radius:16px;border:1px solid #333;background:#191919;color:white;">${escapeHtml(item.term)}</button>`).join("")}
+</div>` : ""}
 <div style="
 display:flex;
 justify-content:space-between;
@@ -45551,7 +45698,7 @@ Clear All
 `;
 
   if (recent.length === 0) {
-    document.getElementById("searchResults").innerHTML = `
+    document.getElementById("searchResults").innerHTML += `
       <div style="
         color:#888;
         text-align:center;
@@ -45700,7 +45847,7 @@ setupSearchProfileClicks();
     .limit(20);
     
     const recent = JSON.parse(
-  localStorage.getItem("recentSearches") || "[]"
+  localStorage.getItem(window.socialAppSearchStorageKey("recentSearches")) || "[]"
   );
 
   if (error) {
@@ -46133,7 +46280,7 @@ window.applySearchProfileUpdate = function(user) {
 
   // Update the persisted Recent Searches cache immediately as well.
   let recent = [];
-  try { recent = JSON.parse(localStorage.getItem('recentSearches') || '[]'); } catch(e) { recent = []; }
+  try { recent = JSON.parse(localStorage.getItem(window.socialAppSearchStorageKey('recentSearches')) || '[]'); } catch(e) { recent = []; }
   let changed = false;
   recent = recent.map(item => {
     if (String(item.id) !== id) return item;
@@ -46148,7 +46295,7 @@ window.applySearchProfileUpdate = function(user) {
       verified: user.verified === true
     };
   });
-  if (changed) localStorage.setItem('recentSearches', JSON.stringify(recent));
+  if (changed) localStorage.setItem(window.socialAppSearchStorageKey('recentSearches'), JSON.stringify(recent));
 };
 
 function listenSearchStatus(){
@@ -46191,7 +46338,7 @@ if (status) {
 
 // Update saved recent searches
 let recent = JSON.parse(
-  localStorage.getItem("recentSearches") || "[]"
+  localStorage.getItem(window.socialAppSearchStorageKey("recentSearches")) || "[]"
 );
 
 let changed = false;
@@ -46217,7 +46364,7 @@ recent = recent.map(item => {
 
 if (changed) {
   localStorage.setItem(
-    "recentSearches",
+    window.socialAppSearchStorageKey("recentSearches"),
     JSON.stringify(recent)
   );
 }
@@ -46237,16 +46384,38 @@ if (
 
 }
 
+window.useSearchTerm = function (term) {
+  const input = document.getElementById("userSearchInput");
+  if (!input) return;
+  input.value = String(term || "");
+  window.searchUsers();
+};
+window.clearSearchTermHistory = async function () {
+  const client = window.supabase;
+  if (!client) return;
+  const { data: authData, error: authError } = await client.auth.getUser();
+  const user = authData?.user;
+  if (authError || !user) return;
+  const { error } = await client.from("search_history").delete().eq("user_id", user.id);
+  if (error) {
+    console.warn("Could not clear Supabase search history:", error);
+    alert("Could not clear search history. Please try again.");
+    return;
+  }
+  localStorage.removeItem(window.socialAppSearchStorageKey("searchTerms"));
+  window.searchUsers();
+};
+
 window.removeRecentSearch = function(id) {
 
   let recent = JSON.parse(
-    localStorage.getItem("recentSearches") || "[]"
+    localStorage.getItem(window.socialAppSearchStorageKey("recentSearches")) || "[]"
   );
 
   recent = recent.filter(user => user.id !== id);
 
   localStorage.setItem(
-    "recentSearches",
+    window.socialAppSearchStorageKey("recentSearches"),
     JSON.stringify(recent)
   );
 
@@ -46255,7 +46424,7 @@ window.removeRecentSearch = function(id) {
 
 window.clearRecentSearches = function () {
 
-  localStorage.removeItem("recentSearches");
+  localStorage.removeItem(window.socialAppSearchStorageKey("recentSearches"));
 
   searchUsers();
 
@@ -46264,7 +46433,7 @@ window.clearRecentSearches = function () {
 window.togglePinnedSearch = function(id){
 
   let pinned = JSON.parse(
-    localStorage.getItem("pinnedSearches") || "[]"
+    localStorage.getItem(window.socialAppSearchStorageKey("pinnedSearches")) || "[]"
   );
 
   if(pinned.includes(id)){
@@ -46274,7 +46443,7 @@ window.togglePinnedSearch = function(id){
   }
 
   localStorage.setItem(
-    "pinnedSearches",
+    window.socialAppSearchStorageKey("pinnedSearches"),
     JSON.stringify(pinned)
   );
 
@@ -46284,7 +46453,7 @@ window.togglePinnedSearch = function(id){
 function isPinned(id){
 
   const pinned = JSON.parse(
-    localStorage.getItem("pinnedSearches") || "[]"
+    localStorage.getItem(window.socialAppSearchStorageKey("pinnedSearches")) || "[]"
   );
 
   return pinned.includes(id);
@@ -46852,6 +47021,9 @@ if (
   // Restore the selected tab after rebuilding the shell.
   const rebuiltExploreTab = document.getElementById("tab-explore");
   const rebuiltFollowingTab = document.getElementById("tab-following");
+  // The new Home shell contains new tab elements; attach their handlers now,
+  // not only on the first app bootstrap.
+  window.bindSocialAppFeedTabs?.();
   rebuiltExploreTab?.classList.toggle("active-tab", activeTab === "explore");
   rebuiltFollowingTab?.classList.toggle("active-tab", activeTab === "following");
   try {
@@ -48686,8 +48858,15 @@ window.openInbox = async function (addHistory = true) {
 
   }
 
+  // Reserve the top 60px for the persistent top bar, matching Search and
+  // Notifications so the Inbox header never appears underneath it.
   inboxScreen.style.position = "fixed";
-  inboxScreen.style.inset = "0";
+  inboxScreen.style.top = "60px";
+  inboxScreen.style.left = "0";
+  inboxScreen.style.right = "0";
+  inboxScreen.style.bottom = "0";
+  inboxScreen.style.height = "calc(100dvh - 60px)";
+  inboxScreen.style.inset = "60px 0 0 0";
   inboxScreen.style.zIndex = "2147483000";
   inboxScreen.style.display = "flex";
   const persistentTopBar = document.getElementById("topBar");
@@ -55481,29 +55660,23 @@ window.openNotifications = async function (addHistory = true) {
   setActiveTopButton("notificationBtn");
 
   // ===================================================
-  // KEEP THE PERSISTENT TOP BAR VISIBLE
+  // NOTIFICATIONS IS A FULL-SCREEN VIEW: HIDE THE MAIN TOP BAR
   // ===================================================
 
   const notificationsScreen = document.getElementById("notificationsScreen");
   if (notificationsScreen) {
     notificationsScreen.style.position = "fixed";
-    notificationsScreen.style.top = "60px";
+    notificationsScreen.style.top = "0";
     notificationsScreen.style.left = "0";
     notificationsScreen.style.right = "0";
     notificationsScreen.style.bottom = "0";
-    notificationsScreen.style.height = "calc(100dvh - 60px)";
+    notificationsScreen.style.height = "100dvh";
     notificationsScreen.style.zIndex = "2147483000";
     notificationsScreen.style.display = "flex";
   }
 
-  const persistentTopBar = document.getElementById("topBar");
-  if (persistentTopBar) {
-    persistentTopBar.hidden = false;
-    persistentTopBar.style.display = "flex";
-    persistentTopBar.style.visibility = "visible";
-    persistentTopBar.style.opacity = "1";
-    persistentTopBar.style.pointerEvents = "auto";
-    persistentTopBar.style.zIndex = "2147483646";
+  if (typeof window.hideTopBar === "function") {
+    window.hideTopBar();
   }
 
   // ===================================================
@@ -57154,7 +57327,7 @@ window.refreshSearchContents = async function () {
     const text = (input?.value || "").trim();
     if (!text) {
         let recent = [];
-        try { recent = JSON.parse(localStorage.getItem("recentSearches") || "[]"); } catch (e) {}
+        try { recent = JSON.parse(localStorage.getItem(window.socialAppSearchStorageKey("recentSearches")) || "[]"); } catch (e) {}
         const ids = recent.map(x => String(x.id || "")).filter(Boolean);
         if (ids.length) {
             const { data, error } = await supabase
@@ -57167,7 +57340,7 @@ window.refreshSearchContents = async function () {
                     const p = byId.get(String(item.id));
                     return p ? {...item, name:p.name || item.name || "User", avatar:p.avatar_url || item.avatar || "", online:p.online === true, last_seen:p.last_seen || "", verified:p.verified === true} : item;
                 });
-                localStorage.setItem("recentSearches", JSON.stringify(recent));
+                localStorage.setItem(window.socialAppSearchStorageKey("recentSearches"), JSON.stringify(recent));
             }
         }
     }
@@ -62358,7 +62531,7 @@ window.refreshVisiblePresence = async function(){
     window.applySearchProfileUpdate?.(profile);
   });
 
-  let recent = JSON.parse(localStorage.getItem('recentSearches') || '[]');
+  let recent = JSON.parse(localStorage.getItem(window.socialAppSearchStorageKey('recentSearches')) || '[]');
   let changed = false;
   recent = recent.map(item => {
     const p = data.find(x => String(x.id) === String(item.id));
@@ -62366,7 +62539,7 @@ window.refreshVisiblePresence = async function(){
     changed = true;
     return {...item, name:p.name || item.name, avatar:p.avatar_url || item.avatar || '', online:window.presenceIsOnline(p), last_seen:p.last_seen, verified:p.verified};
   });
-  if (changed) localStorage.setItem('recentSearches', JSON.stringify(recent));
+  if (changed) localStorage.setItem(window.socialAppSearchStorageKey('recentSearches'), JSON.stringify(recent));
 };
 
 window.startPresenceHeartbeat = async function(){
