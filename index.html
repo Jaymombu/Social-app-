@@ -7226,6 +7226,10 @@ let unreadCount = 0;
 
 let notificationFilter = "all";
 let notificationCache = [];
+let notificationSelectedIds = new Set();
+let notificationLongPressTimer = null;
+let notificationLongPressTriggered = false;
+let notificationGroupIdsByKey = new Map();
 window.postsState = [];
 
 // ✅ ADD HERE
@@ -55237,6 +55241,37 @@ window.handleAndroidNotificationTap = async function(payload) {
 
 window.openNotification = async function(id) {
 
+  // Optimistically mark the tapped item read before any network request so
+  // the UI responds immediately even on a slow mobile connection.
+  const item = notificationCache.find(n => String(n.id) === String(id));
+  const wasUnread = !!item && item.read !== true;
+  if (item) item.read = true;
+
+  const notificationRows = document.querySelectorAll(
+    `[data-notification-id="${CSS.escape(String(id))}"]`
+  );
+  notificationRows.forEach(row => {
+    row.style.background = "#151515";
+    row.querySelectorAll(".notification-unread-dot").forEach(dot => dot.remove());
+    const childMeta = row.querySelector("div[style*='font-size:11px']");
+    if (childMeta) childMeta.textContent = childMeta.textContent.replace(/\s*·\s*Unread\s*$/, "");
+  });
+  const childRow = Array.from(notificationRows).find(row => row.closest("[data-notification-group]"));
+  const groupPanel = childRow?.closest("[data-notification-group]");
+  const groupHeader = groupPanel?.previousElementSibling;
+  if (groupPanel && groupHeader) {
+    const anyUnread = Array.from(groupPanel.querySelectorAll("[data-notification-id]"))
+      .some(row => /·\s*Unread\s*$/.test(row.textContent || ""));
+    if (!anyUnread) {
+      groupHeader.style.background = "#151515";
+      groupHeader.querySelectorAll(".notification-unread-dot").forEach(dot => dot.remove());
+    }
+  }
+  if (wasUnread) {
+    unreadCount = Math.max(0, Number(unreadCount || 0) - 1);
+    updateNotifBadge();
+  }
+
   setActiveTopButton("notificationBtn");
 
   const {
@@ -55315,33 +55350,8 @@ window.openNotification = async function(id) {
     createdAt: Date.now()
   };
 
-  // =====================================================
-  // MARK AS READ IMMEDIATELY (OPTIMISTIC UI)
-  // Update the in-memory cache, visible notification row and badge before
-  // waiting for the Supabase round-trip. This also ensures the preserved
-  // Notifications DOM is already marked read when Back returns to the list.
-  // =====================================================
-
-  const item = notificationCache.find(
-    n => String(n.id) === String(id)
-  );
-  const wasUnread = !!item && item.read !== true;
-
-  if (item) item.read = true;
-
-  const notificationRow = document.querySelector(
-    `[data-notification-id="${CSS.escape(String(id))}"]`
-  );
-  if (notificationRow) {
-    notificationRow.style.background = "#151515";
-    notificationRow.querySelectorAll(".notification-unread-dot").forEach(dot => dot.remove());
-  }
-
-  if (wasUnread) {
-    unreadCount = Math.max(0, Number(unreadCount || 0) - 1);
-    updateNotifBadge();
-  }
-
+  // Persist the optimistic read state after the notification destination row
+  // has been resolved from Supabase.
   const { error: markReadError } = await supabase
     .from("notifications")
     .update({ read: true })
@@ -55874,44 +55884,31 @@ async function() {
 
   if (!currentUser) return;
 
-  const {
-    error
-  } =
-    await supabase
-      .from("notifications")
-      .update({
-        read: true
-      })
-      .eq(
-        "user_id",
-        currentUser.id
-      )
-      .eq(
-        "read",
-        false
-      );
+  const previousUnreadCount = Number(unreadCount || 0);
+  notificationCache.forEach(n => { n.read = true; });
+  unreadCount = 0;
+  updateNotifBadge();
+  document.querySelectorAll("#notificationsList [data-notification-id]").forEach(row => {
+    row.style.background = "#151515";
+    row.querySelectorAll(".notification-unread-dot").forEach(dot => dot.remove());
+    const childMeta = row.querySelector("div[style*='font-size:11px']");
+    if (childMeta) childMeta.textContent = childMeta.textContent.replace(/\s*·\s*Unread\s*$/, "");
+  });
+
+  const { error } = await supabase
+    .from("notifications")
+    .update({ read: true })
+    .eq("user_id", currentUser.id)
+    .eq("read", false);
 
   if (error) {
-
     console.log(error);
-
+    notificationCache.forEach(n => { n.read = false; });
+    unreadCount = previousUnreadCount;
+    updateNotifBadge();
+    renderNotifications(groupNotificationsForDisplay(notificationCache));
     return;
-
   }
-
-  notificationCache.forEach(
-    n => {
-      n.read = true;
-    }
-  );
-
-  unreadCount = 0;
-
-  updateNotifBadge();
-
-  renderNotifications(
-    notificationCache
-  );
 
 };
 
@@ -56334,12 +56331,13 @@ function groupNotificationsForDisplay(items) {
       ? `${type}|${sender}`
       : `${type}|${sender}|${target}`;
     if (!groups.has(key)) {
-      groups.set(key, { ...item, count: Math.max(1, Number(item.count) || 1), groupedIds: [item.id] });
+      groups.set(key, { ...item, count: Math.max(1, Number(item.count) || 1), groupedIds: [item.id], groupedItems: [{ ...item }] });
       return;
     }
     const group = groups.get(key);
     group.count += Math.max(1, Number(item.count) || 1);
     group.groupedIds.push(item.id);
+    group.groupedItems.push({ ...item });
     group.read = group.read === true && item.read === true;
     const itemTime = new Date(item.last_time || item.created_at || 0).getTime();
     const groupTime = new Date(group.last_time || group.created_at || 0).getTime();
@@ -56370,6 +56368,13 @@ function renderNotifications(
 
   if (!list) return;
 
+  const preservedScrollTop = Number(list.scrollTop) || 0;
+  const expandedGroups = new Set(
+    Array.from(list.querySelectorAll('[data-notification-group-toggle][aria-expanded="true"]'))
+      .map(node => node.getAttribute("data-notification-group-toggle"))
+      .filter(Boolean)
+  );
+
   if (!notifications.length) {
 
     list.innerHTML = `
@@ -56384,6 +56389,9 @@ function renderNotifications(
     return;
 
   }
+
+  notificationGroupIdsByKey = new Map();
+  notifications.forEach(n => notificationGroupIdsByKey.set(String(n.id), (n.groupedIds || [n.id]).map(String)));
 
   list.innerHTML =
     notifications.map(n => {
@@ -56615,6 +56623,10 @@ function renderNotifications(
             `${n.count} people reacted to your story`;
         }
 
+        else if (n.type === "message") {
+          text = `${n.count} messages`;
+        }
+
         else {
           text =
             `${n.count} notifications`;
@@ -56635,11 +56647,13 @@ const bg =
 
         <div
           data-notification-id="${escapeHtml(String(n.id))}"
-          data-notification-kind="${(n.type === "message" || n.type === "message_reaction") ? "message" : ""}"
+          data-notification-kind="${n.type === "message" ? "message" : ""}"
           data-notification-message-id="${escapeHtml(String(n.message_id || n.messageId || n.target_message_id || ""))}"
           data-notification-sender-id="${escapeHtml(String(n.sender_id || ""))}"
           data-notification-created-at="${escapeHtml(String(n.last_time || n.created_at || ""))}"
-          onclick="openNotification('${escapeHtml(String(n.id))}')"
+          onclick="handleNotificationRowTap('${escapeHtml(String(n.id))}')"
+          aria-expanded="false"
+          data-notification-group-toggle="${escapeHtml(String(n.id))}"
           style="
             display:flex;
             gap:12px;
@@ -56716,9 +56730,60 @@ const bg =
 
         </div>
 
-      `;
+      ` + ((n.groupedItems || []).length > 1 ? `
+        <div data-notification-group="${escapeHtml(String(n.id))}" hidden style="margin:0 0 8px 60px;border-left:2px solid var(--sa-accent,#8a2be2);padding-left:10px;">
+          ${(n.groupedItems || []).slice().sort((a,b) => new Date(b.last_time || b.created_at || 0) - new Date(a.last_time || a.created_at || 0)).map(child => {
+            const childProfile = window.notificationProfileCache.get(child.sender_id) || {};
+            const childName = escapeHtml(childProfile.name || childProfile.username || "User");
+            const childMessage = escapeHtml(child.message || "Notification").replace(/\n/g, "<br>");
+            const childTime = formatTime(child.last_time || child.created_at || new Date().toISOString());
+            const childBg = child.read === true ? "#151515" : "rgba(24,119,242,0.07)";
+            return `<div data-notification-id="${escapeHtml(String(child.id))}" data-notification-kind="${child.type === "message" ? "message" : ""}" data-notification-message-id="${escapeHtml(String(child.message_id || child.messageId || child.target_message_id || ""))}" data-notification-sender-id="${escapeHtml(String(child.sender_id || ""))}" data-notification-created-at="${escapeHtml(String(child.last_time || child.created_at || ""))}" style="display:flex;gap:9px;align-items:flex-start;padding:10px 12px;margin:4px 0;border-radius:10px;background:${childBg};cursor:pointer;" onclick="event.stopPropagation();handleNotificationChildTap('${escapeHtml(String(child.id))}')"><div style="flex:1;min-width:0;color:#eee;font-size:13px;line-height:1.4;"><b>${childName}</b> ${child.type === "message" ? `<span data-notification-message-preview>${childMessage}</span>` : childMessage}${child.type === "message" ? '<span class="notification-message-kind" data-notification-message-kind style="display:inline-flex;align-items:center;margin-left:7px;padding:2px 7px;border-radius:10px;background:rgba(138,43,226,.16);color:#c9a5ff;font-size:11px;font-weight:700;vertical-align:middle;">Message</span>' : ''}<div style="color:#888;font-size:11px;margin-top:4px;">${childTime}${child.read === true ? "" : " · Unread"}</div></div><span aria-hidden="true" style="color:#999;font-size:18px;">›</span></div>`;
+          }).join("")}
+        </div>` : "");
 
     }).join("");
+
+  // Long-press selection toolbar; selection state is kept outside the rendered DOM.
+  const selectedCount = notificationSelectedIds.size;
+  const selectionToolbar = document.createElement("div");
+  selectionToolbar.id = "saNotificationSelectionToolbar";
+  selectionToolbar.style.cssText = `position:sticky;top:0;z-index:5;display:${selectedCount ? "flex" : "none"};align-items:center;gap:8px;padding:10px 12px;background:var(--card-bg,#171717);border-bottom:1px solid var(--border-color,#333);`;
+  selectionToolbar.innerHTML = `<strong style="flex:1;font-size:13px;">${selectedCount} selected</strong><button type="button" onclick="bulkNotificationAction('read')" style="padding:8px 11px;border:1px solid var(--sa-accent,#8a2be2);border-radius:9px;background:transparent;color:inherit;font-weight:700;">Mark read</button><button type="button" onclick="bulkNotificationAction('delete')" style="padding:8px 11px;border:1px solid #d44;border-radius:9px;background:transparent;color:#f77;font-weight:700;">Delete</button><button type="button" onclick="clearNotificationSelection()" style="padding:8px 10px;border:0;background:transparent;color:inherit;">Cancel</button>`;
+  list.prepend(selectionToolbar);
+  list.querySelectorAll('[data-notification-id]').forEach(row => {
+    const id = String(row.getAttribute('data-notification-id') || '');
+    if (!id) return;
+    if (notificationSelectedIds.has(id)) {
+      row.style.outline = '2px solid var(--sa-accent,#8a2be2)';
+      row.style.outlineOffset = '-2px';
+      row.style.background = 'rgba(138,43,226,.18)';
+    }
+    if (!row.querySelector('.sa-notification-select-mark')) {
+      const mark = document.createElement('span');
+      mark.className = 'sa-notification-select-mark';
+      mark.textContent = notificationSelectedIds.has(id) ? '✓' : '○';
+      mark.style.cssText = 'flex:none;align-self:center;margin-left:4px;font-size:18px;color:var(--sa-accent,#8a2be2);';
+      row.appendChild(mark);
+    }
+  });
+  installNotificationLongPressHandlers(list);
+
+  // Restore expanded groups and the exact list offset after any necessary
+  // full refresh (for example, a newly inserted notification).
+  expandedGroups.forEach(groupId => {
+    const panel = list.querySelector(`[data-notification-group="${CSS.escape(String(groupId))}"]`);
+    const toggle = list.querySelector(`[data-notification-group-toggle="${CSS.escape(String(groupId))}"]`);
+    if (panel && toggle) {
+      panel.hidden = false;
+      toggle.setAttribute("aria-expanded", "true");
+      toggle.style.background = "rgba(138,43,226,.12)";
+    }
+  });
+  list.scrollTop = preservedScrollTop;
+  requestAnimationFrame(() => {
+    if (list.isConnected) list.scrollTop = preservedScrollTop;
+  });
 
   // Resolve the actual message payload so inbox alerts can distinguish text,
   // photos, videos, voice notes, files, and View Once media. This is display
@@ -56726,7 +56791,106 @@ const bg =
   hydrateNotificationMessageKinds(notifications);
 }
 
+function installNotificationLongPressHandlers(list) {
+  if (list.dataset.selectionHandlersInstalled === "true") return;
+  list.dataset.selectionHandlersInstalled = "true";
+  list.addEventListener("pointerdown", event => {
+    const row = event.target.closest('[data-notification-id]');
+    if (!row || event.target.closest('button')) return;
+    notificationLongPressTriggered = false;
+    const id = String(row.getAttribute('data-notification-id') || '');
+    notificationLongPressTimer = setTimeout(() => {
+      notificationLongPressTriggered = true;
+      if (!notificationSelectedIds.size) {
+        const groupId = row.getAttribute('data-notification-group-toggle');
+        const ids = groupId ? (notificationGroupIdsByKey.get(String(groupId)) || [id]) : [id];
+        ids.forEach(value => notificationSelectedIds.add(String(value)));
+      } else {
+        notificationSelectedIds.add(id);
+      }
+      renderNotifications(groupNotificationsForDisplay(notificationCache));
+    }, 520);
+  });
+  const cancel = () => { if (notificationLongPressTimer) clearTimeout(notificationLongPressTimer); notificationLongPressTimer = null; };
+  list.addEventListener("pointerup", cancel);
+  list.addEventListener("pointercancel", cancel);
+  list.addEventListener("pointerleave", cancel);
+}
+
+window.handleNotificationRowTap = function(groupId) {
+  if (notificationLongPressTriggered) { notificationLongPressTriggered = false; return; }
+  const ids = notificationGroupIdsByKey.get(String(groupId)) || [String(groupId)];
+  if (notificationSelectedIds.size) {
+    const allSelected = ids.every(id => notificationSelectedIds.has(String(id)));
+    ids.forEach(id => allSelected ? notificationSelectedIds.delete(String(id)) : notificationSelectedIds.add(String(id)));
+    renderNotifications(groupNotificationsForDisplay(notificationCache));
+    return;
+  }
+  const panel = document.querySelector(`[data-notification-group="${CSS.escape(String(groupId))}"]`);
+  if (panel) window.toggleNotificationGroup(groupId);
+  else window.openNotification(groupId);
+};
+
+window.handleNotificationChildTap = function(id) {
+  if (notificationLongPressTriggered) { notificationLongPressTriggered = false; return; }
+  const key = String(id);
+  if (notificationSelectedIds.size) {
+    notificationSelectedIds.has(key) ? notificationSelectedIds.delete(key) : notificationSelectedIds.add(key);
+    renderNotifications(groupNotificationsForDisplay(notificationCache));
+    return;
+  }
+  window.openNotification(key);
+};
+
+window.clearNotificationSelection = function() {
+  notificationSelectedIds.clear();
+  renderNotifications(groupNotificationsForDisplay(notificationCache));
+};
+
+window.bulkNotificationAction = async function(action) {
+  const ids = [...notificationSelectedIds];
+  if (!ids.length || !window.supabase || !currentUser) return;
+  const client = window.supabase;
+  if (action === 'read') {
+    notificationCache.forEach(row => { if (ids.includes(String(row.id))) row.read = true; });
+    renderNotifications(groupNotificationsForDisplay(notificationCache));
+    const { error } = await client.from('notifications').update({ read: true }).eq('user_id', currentUser.id).in('id', ids);
+    if (error) {
+      console.error('Could not mark selected notifications read:', error);
+      await loadNotifications();
+      return;
+    }
+  } else if (action === 'delete') {
+    const previous = [...notificationCache];
+    notificationCache = notificationCache.filter(row => !ids.includes(String(row.id)));
+    window.notificationCache = notificationCache;
+    renderNotifications(groupNotificationsForDisplay(notificationCache));
+    const { error } = await client.from('notifications').delete().eq('user_id', currentUser.id).in('id', ids);
+    if (error) {
+      console.error('Could not delete selected notifications:', error);
+      notificationCache = previous;
+      window.notificationCache = notificationCache;
+      await loadNotifications();
+      return;
+    }
+  }
+  notificationSelectedIds.clear();
+  await loadNotifications();
+};
+
+window.toggleNotificationGroup = function(groupId) {
+  const toggle = document.querySelector(`[data-notification-group-toggle="${CSS.escape(String(groupId))}"]`);
+  const panel = document.querySelector(`[data-notification-group="${CSS.escape(String(groupId))}"]`);
+  if (!toggle || !panel) return;
+  const willExpand = panel.hidden;
+  panel.hidden = !willExpand;
+  toggle.setAttribute("aria-expanded", willExpand ? "true" : "false");
+  toggle.style.background = willExpand ? "rgba(138,43,226,.12)" : "";
+};
+
 async function hydrateNotificationMessageKinds(notifications) {
+  // Hydrate both group headers and expanded child rows. A grouped notification
+  // still points to its newest exact message_id, so do not skip count > 1.
   const rows = Array.from(document.querySelectorAll(
     '#notificationsList [data-notification-kind="message"]'
   ));
@@ -56739,30 +56903,44 @@ async function hydrateNotificationMessageKinds(notifications) {
     const notificationId = row.getAttribute("data-notification-id");
     const n = byId.get(String(notificationId));
     const chip = row.querySelector("[data-notification-message-kind]");
-    if (!n || !chip || Number(n.count || 1) > 1) return;
+    if (!n || !chip) return;
 
     let message = null;
     const exactId = n.message_id || n.messageId || n.target_message_id || row.getAttribute("data-notification-message-id");
     try {
+      // Exact message_id is authoritative; never guess a media kind from another
+      // recent message in the same conversation.
       if (exactId) {
         const result = await client.from("messages")
-          .select("id,content,media_type,file_name,audio_url,media_url,created_at")
+          .select("id,content,media_type,file_name,media_url,created_at,sender_id,receiver_id")
           .eq("id", exactId).maybeSingle();
         if (!result.error) message = result.data;
       }
+
+      // Legacy notifications may not have message_id. Resolve only a message
+      // from the same sender/recipient within a narrow timestamp window.
       if (!message && String(n.type || "") === "message") {
         const senderId = n.sender_id || row.getAttribute("data-notification-sender-id");
         const recipientId = window.currentUser?.id || window.session?.user?.id;
         const eventTime = n.last_time || n.created_at || row.getAttribute("data-notification-created-at");
-        if (senderId && recipientId && eventTime) {
+        const eventMs = eventTime ? new Date(eventTime).getTime() : NaN;
+        if (senderId && recipientId && Number.isFinite(eventMs)) {
+          const from = new Date(eventMs - 5000).toISOString();
+          const to = new Date(eventMs + 5000).toISOString();
           const result = await client.from("messages")
-            .select("id,content,media_type,file_name,audio_url,media_url,created_at")
+            .select("id,content,media_type,file_name,media_url,created_at,sender_id,receiver_id")
             .eq("sender_id", senderId)
             .eq("receiver_id", recipientId)
-            .lte("created_at", new Date(new Date(eventTime).getTime() + 3000).toISOString())
+            .gte("created_at", from)
+            .lte("created_at", to)
             .order("created_at", { ascending: false })
-            .limit(1).maybeSingle();
-          if (!result.error) message = result.data;
+            .limit(8);
+          if (!result.error && Array.isArray(result.data) && result.data.length) {
+            message = result.data.slice().sort((a, b) =>
+              Math.abs(new Date(a.created_at).getTime() - eventMs) -
+              Math.abs(new Date(b.created_at).getTime() - eventMs)
+            )[0];
+          }
         }
       }
     } catch (error) {
@@ -56774,11 +56952,11 @@ async function hydrateNotificationMessageKinds(notifications) {
     const mediaType = String(message.media_type || "").toLowerCase();
     const url = String(message.media_url || "");
     const mediaName = `${url} ${fileName}`;
-    const hasAttachment = !!(url || fileName || message.audio_url);
+    const hasAttachment = !!(url || fileName);
     const isViewOnce = fileName.startsWith("__VIEW_ONCE__") || fileName.startsWith("__VIEW_ONCE_USED__");
     const isVideo = hasAttachment && (mediaType.includes("video") || /\.(mp4|webm|mov|m4v)(?:[?#\s]|$)/i.test(mediaName));
-    const isImage = hasAttachment && (mediaType.includes("image") || /\.(png|jpe?g|gif|webp|heic)(?:[?#\s]|$)/i.test(mediaName));
-    const isVoice = !!message.audio_url || (hasAttachment && (["audio", "voice", "voice_note"].includes(mediaType) || /\.(mp3|m4a|aac|ogg|wav|opus)(?:[?#\s]|$)/i.test(mediaName)));
+    const isImage = hasAttachment && (mediaType.includes("image") || /\.(png|jpe?g|gif|webp|heic|avif)(?:[?#\s]|$)/i.test(mediaName));
+    const isVoice = hasAttachment && (["audio", "voice", "voice_note"].includes(mediaType) || /\.(mp3|m4a|aac|ogg|wav|opus)(?:[?#\s]|$)/i.test(mediaName));
     const isFile = hasAttachment && !isVideo && !isImage && !isVoice;
 
     let label = "Text message";
@@ -56798,10 +56976,21 @@ async function hydrateNotificationMessageKinds(notifications) {
     } else if (isFile) {
       label = "File attachment";
       icon = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Z"/><path d="M13 3v7h7M8 14h8M8 17h6"/></svg>';
-    } else if (!String(message.content || "").trim()) {
-      label = "Message";
     }
 
+    const preview = row.querySelector("[data-notification-message-preview]");
+    if (preview) {
+      const previewText = {
+        "Text message": "sent you a text message",
+        "Photo": "sent you a photo",
+        "Video": "sent you a video",
+        "Photo · View once": "sent you a photo · view once",
+        "Video · View once": "sent you a video · view once",
+        "Voice message": "sent you a voice message",
+        "File attachment": "sent you a file"
+      }[label] || "sent you a message";
+      preview.textContent = previewText;
+    }
     chip.innerHTML = `${icon}<span>${label}</span>`;
     chip.setAttribute("aria-label", label);
     chip.style.display = "inline-flex";
@@ -56980,7 +57169,7 @@ if (!window.notificationsSubscription) {
             // Realtime INSERTs are the live-update path while Notifications
             // is open. Keep the current reading position stable when the new
             // row is added above it; if the user is at the top, show it there.
-            renderNotifications(notificationCache);
+            renderNotifications(groupNotificationsForDisplay(notificationCache));
 
             if (list && !wasNearTop) {
               const addedHeight = Math.max(0, list.scrollHeight - previousHeight);
@@ -57021,11 +57210,16 @@ if (!window.notificationsSubscription) {
           }
 
           const screen = document.getElementById("notificationsScreen");
-          if (screen && screen.style.display !== "none") {
-            const list = document.getElementById("notificationsList");
-            const previousTop = list ? list.scrollTop : 0;
-            renderNotifications(notificationCache);
-            if (list) list.scrollTop = previousTop;
+          if (screen && screen.style.display !== "none" && updated.read === true) {
+            const rows = document.querySelectorAll(
+              `[data-notification-id="${CSS.escape(String(updated.id))}"]`
+            );
+            rows.forEach(row => {
+              row.style.background = "#151515";
+              row.querySelectorAll(".notification-unread-dot").forEach(dot => dot.remove());
+              const childMeta = row.querySelector("div[style*='font-size:11px']");
+              if (childMeta) childMeta.textContent = childMeta.textContent.replace(/\s*·\s*Unread\s*$/, "");
+            });
           }
 
           loadUnreadCount();
