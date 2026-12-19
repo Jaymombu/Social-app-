@@ -49568,8 +49568,23 @@ async function loadMessages(chatUserId = currentChatUser, openToken = window.__c
   // Respect per-user deletion state. A deleted-for-me message remains in the
   // database for the other participant but is invisible to this participant.
   const visibleMessages = (data || []).filter(msg => {
-    if (msg.sender_id === myId) return msg.deleted_for_sender !== true;
-    return msg.deleted_for_receiver !== true;
+    // Keep the per-user deletion rules first.
+    if (msg.sender_id === myId && msg.deleted_for_sender === true) return false;
+    if (msg.sender_id !== myId && msg.deleted_for_receiver === true) return false;
+
+    // A Realtime/database row can exist before its text or attachment fields
+    // are populated. The normal full-chat renderer used to create a bubble
+    // containing only its timestamp for those rows. Ignore rows with no
+    // actual displayable payload; keep explicit deleted-message notices.
+    if (msg.deleted === true) return true;
+    const hasText = typeof msg.content === "string" && msg.content.trim().length > 0;
+    const hasRealAttachment = !!(
+      (typeof msg.media_url === "string" && msg.media_url.trim()) ||
+      (typeof msg.audio_url === "string" && msg.audio_url.trim()) ||
+      (typeof msg.file_name === "string" && msg.file_name.trim()) ||
+      (typeof msg.filename === "string" && msg.filename.trim())
+    );
+    return hasText || hasRealAttachment;
   });
 
   // Private chat-media objects are rendered with short-lived signed URLs.
@@ -50230,8 +50245,10 @@ window.appendInstantChatMessage = function(msg) {
     // a tiny dark placeholder bubble.
     const hasMessageText = typeof renderMsg.content === "string" && renderMsg.content.trim().length > 0;
     const hasAttachmentReference = !!(
-      renderMsg.media_url || renderMsg.audio_url || renderMsg.file_name ||
-      renderMsg.filename || renderMsg.media_type || renderMsg.type
+      (typeof renderMsg.media_url === "string" && renderMsg.media_url.trim()) ||
+      (typeof renderMsg.audio_url === "string" && renderMsg.audio_url.trim()) ||
+      (typeof renderMsg.file_name === "string" && renderMsg.file_name.trim()) ||
+      (typeof renderMsg.filename === "string" && renderMsg.filename.trim())
     );
     if (!hasMessageText && !hasAttachmentReference) {
       if (!canonicalReadSucceeded) {
