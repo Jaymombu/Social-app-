@@ -5857,6 +5857,37 @@ body.dark #subscriptionHistorySettingsScreen > div,
 body.dark #subscriptionHistorySettingsScreen header { background:#000 !important; color:#fff !important; }
 body.dark #subscriptionHistorySettingsScreen header { border-bottom-color:#292929 !important; }
 </style>
+<style id="socialapp-light-incoming-chat-bubble-contrast-v7">
+/* Light theme: incoming message text and bubble must use matching readable colours.
+   Target both database-loaded bubbles and instant Realtime bubbles. */
+body.light #chatMessages .chatMessage.incoming-message,
+body:not(.dark) #chatMessages .chatMessage.incoming-message,
+body.light #chatMessages .chatMessage.instant-chat-message:not(.mine-message),
+body:not(.dark) #chatMessages .chatMessage.instant-chat-message:not(.mine-message){
+  background:#ededed !important;
+  color:#171717 !important;
+}
+body.light #chatMessages .chatMessage.incoming-message [id^="messageContent-"],
+body:not(.dark) #chatMessages .chatMessage.incoming-message [id^="messageContent-"],
+body.light #chatMessages .chatMessage.instant-chat-message:not(.mine-message) [id^="messageContent-"],
+body:not(.dark) #chatMessages .chatMessage.instant-chat-message:not(.mine-message) [id^="messageContent-"]{
+  color:#171717 !important;
+  opacity:1 !important;
+  visibility:visible !important;
+  -webkit-text-fill-color:#171717 !important;
+}
+body.light #chatMessages .chatMessage.incoming-message .messageTime,
+body:not(.dark) #chatMessages .chatMessage.incoming-message .messageTime,
+body.light #chatMessages .chatMessage.instant-chat-message:not(.mine-message) .messageTime,
+body:not(.dark) #chatMessages .chatMessage.instant-chat-message:not(.mine-message) .messageTime{
+  color:#666 !important;
+}
+/* Keep sent bubbles blue and their text white in light theme. */
+body.light #chatMessages .chatMessage.mine-message,
+body:not(.dark) #chatMessages .chatMessage.mine-message{
+  color:#fff !important;
+}
+</style>
 </head>
 <body class="dark">
   
@@ -50290,7 +50321,7 @@ window.appendInstantChatMessage = function(msg) {
     wrap.style.cssText = `display:flex;justify-content:${mine ? "flex-end" : "flex-start"};margin-bottom:22px;position:relative;flex:0 0 auto;`;
     const bubble = document.createElement("div");
     bubble.id = messageId;
-    bubble.className = "chatMessage instant-chat-message";
+    bubble.className = `chatMessage instant-chat-message ${mine ? "mine-message" : "incoming-message"}`;
     bubble.style.cssText = `background:${mine ? "#0084ff" : "#222"};color:white;padding:10px 12px;border-radius:18px;max-width:75%;display:flex;flex-direction:column;gap:0;position:relative;overflow:visible;`;
 
     const mediaKind = window.getChatMessageMediaKind(renderMsg);
