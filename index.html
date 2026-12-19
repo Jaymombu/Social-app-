@@ -51140,7 +51140,22 @@ async function refreshOpenChatMessages(userId) {
     for (const msg of data) {
       if (msg.sender_id !== myId && msg.deleted_for_receiver === true) continue;
       if (msg.sender_id === myId && msg.deleted_for_sender === true) continue;
-      if (document.getElementById(String(msg.id))) continue;
+      const existingBubble = document.getElementById(String(msg.id));
+      if (existingBubble) {
+        // A message may have arrived while the app was backgrounded and been
+        // painted from a partial Realtime payload. On resume, inspect the
+        // existing bubble instead of treating its ID as proof that it is
+        // complete. Keep valid bubbles untouched; replace only empty shells.
+        const probe = existingBubble.cloneNode(true);
+        probe.querySelectorAll('.messageTime, .messageStatus, .messageReactions, [data-message-time]').forEach(el => el.remove());
+        const hasVisibleText = String(probe.textContent || '').trim().length > 0;
+        const hasVisibleMedia = !!probe.querySelector('img, video, audio, .chat-view-once-bubble, .chat-attachment-fallback, [data-chat-media-open="true"]');
+        if (hasVisibleText || hasVisibleMedia) continue;
+
+        const oldWrapper = existingBubble.closest('[data-instant-message="true"]') || existingBubble.parentElement;
+        if (oldWrapper && chat.contains(oldWrapper)) oldWrapper.remove();
+        else existingBubble.remove();
+      }
       if (await window.appendInstantChatMessage?.(msg) === true) added = true;
     }
 
