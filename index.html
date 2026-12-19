@@ -50193,22 +50193,53 @@ window.appendInstantChatMessage = function(msg) {
     const anchorId = anchorNode?.id || null;
     const anchorTop = anchorNode ? anchorNode.getBoundingClientRect().top - chatBoxBefore.top : 0;
 
-    // Re-read the canonical row for realtime inserts. Some Realtime payloads
-    // arrive before all message fields are present in the client-side object;
-    // using the saved row prevents an empty bubble being painted from a
-    // partial payload. Keep the original payload as a safe fallback.
+    // Always prefer the complete database row. Realtime INSERT payloads can
+    // be incomplete in the WebView, so retry briefly before deciding whether
+    // there is anything valid to paint. Never turn an empty/partial payload
+    // into a fake "Message" bubble.
     let renderMsg = { ...msg };
-    try {
-      const { data: canonicalMessage, error: canonicalError } = await supabase
-        .from("messages")
-        .select("*")
-        .eq("id", messageId)
-        .maybeSingle();
-      if (!canonicalError && canonicalMessage) {
-        renderMsg = { ...msg, ...canonicalMessage };
+    let canonicalMessage = null;
+    let canonicalReadSucceeded = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const { data, error: canonicalError } = await supabase
+          .from("messages")
+          .select("*")
+          .eq("id", messageId)
+          .maybeSingle();
+        if (!canonicalError && data) {
+          canonicalMessage = data;
+          canonicalReadSucceeded = true;
+          break;
+        }
+        if (canonicalError) {
+          console.warn("Canonical chat message read failed:", canonicalError);
+        }
+      } catch (error) {
+        console.warn("Could not refresh incoming message row:", error);
       }
-    } catch (error) {
-      console.warn("Could not refresh incoming message row:", error);
+      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (canonicalMessage) {
+      renderMsg = { ...msg, ...canonicalMessage };
+    }
+
+    // Only render when the saved row (or a complete sender-side row) contains
+    // actual text or a recognized attachment. A failed/incomplete read is left
+    // for the existing background chat sync to reconcile; it must not create
+    // a tiny dark placeholder bubble.
+    const hasMessageText = typeof renderMsg.content === "string" && renderMsg.content.trim().length > 0;
+    const hasAttachmentReference = !!(
+      renderMsg.media_url || renderMsg.audio_url || renderMsg.file_name ||
+      renderMsg.filename || renderMsg.media_type || renderMsg.type
+    );
+    if (!hasMessageText && !hasAttachmentReference) {
+      if (!canonicalReadSucceeded) {
+        console.warn("Skipping incomplete realtime message until background sync:", messageId);
+      } else {
+        console.warn("Skipping message with no text or attachment:", messageId);
+      }
+      return false;
     }
 
     let mediaUrlResolved = !renderMsg.media_url;
@@ -50269,9 +50300,9 @@ window.appendInstantChatMessage = function(msg) {
       media = `<div class="chat-attachment-fallback" style="display:flex;align-items:center;gap:10px;padding:12px 14px;min-width:150px;border-radius:14px;background:${mine ? "rgba(0,0,0,.12)" : (document.body.classList.contains("dark") ? "#252525" : "#f1f1f1")};color:${mine || document.body.classList.contains("dark") ? "#fff" : "#222"};"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 14 3-3 5 5M14 9h.01"/></svg><span>${unavailableLabel}</span></div>`;
     }
     const content = renderMsg.content ? `<div style="word-break:break-word;">${escapeHtml(String(renderMsg.content))}</div>` : "";
-    if (!media && !content) {
-      media = `<div style="word-break:break-word;min-width:36px;min-height:20px;">Message</div>`;
-    }
+    // Do not add an empty fallback element: empty payloads are retried by the
+    // canonical-row lookup/background sync instead of being shown as bubbles.
+    if (!media && !content) return false;
     const status = mine ? (renderMsg.seen ? `<span class="messageStatus seen">✓✓</span>` : renderMsg.delivered ? `<span class="messageStatus delivered">✓✓</span>` : `<span class="messageStatus sent">✓</span>`) : "";
     let reactionHtml = "";
     const instantReactions = Array.isArray(renderMsg.reactions) ? renderMsg.reactions : [];
@@ -51228,15 +51259,9 @@ function listenForSeenMessages(userId) {
       }
 
       if (channelToken !== window.__chatOpenToken || currentChatUser !== userId) return;
-      // Paint the incoming message directly from this chat subscription.
-      // This is the realtime path that is already receiving the delivery event,
-      // so the message must not wait for a later refresh or another channel.
-      // The global messages channel paints this same INSERT. Keep this
-      // conversation-scoped listener focused on delivery acknowledgement;
-      // duplicate rendering/refreshes can blank the WebView during realtime.
-      if (!document.getElementById(String(msg.id))) {
-        window.appendInstantChatMessage?.(msg);
-      }
+      // The global messages channel is the single instant painter. This
+      // conversation-scoped channel only acknowledges delivery/read state;
+      // invoking the renderer here as well can race the canonical-row lookup.
     })
     .on("postgres_changes", { event: "UPDATE", schema: "public", table: "messages" }, async payload => {
       const msg = payload.new;
