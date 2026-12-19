@@ -51191,7 +51191,17 @@ window.scheduleOpenChatResumeSync = function () {
       return;
     }
 
-    await window.refreshOpenChatMessages?.(userId);
+    // A resumed WebView can retain a stale/partially painted DOM bubble from
+    // before it was backgrounded. Incremental refresh trusts existing IDs and
+    // can therefore preserve that damaged bubble. Re-run the canonical full
+    // conversation loader on resume so every bubble is rebuilt from Supabase.
+    // loadMessages already preserves the user's near-bottom/scroll position.
+    const resumeToken = window.__chatOpenToken;
+    if (typeof window.loadMessages === "function") {
+      await window.loadMessages(userId, resumeToken);
+    } else {
+      await window.refreshOpenChatMessages?.(userId);
+    }
   };
 
   window.__chatResumeSyncTimer = setTimeout(run, 650);
