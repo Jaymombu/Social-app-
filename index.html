@@ -54923,7 +54923,7 @@ async function loadNotifications() {
   try {
     const { data: permissionRows, error: permissionError } = await supabase
       .from("notification_permission_requests")
-      .select("id,notification_id,category,message,sender_name,created_at,status")
+      .select("id,notification_id,sender_id,category,message,sender_name,created_at,status")
       .eq("user_id", currentUser.id)
       .in("status", ["pending", "kept_blocked"])
       .order("created_at", { ascending: false });
@@ -55060,6 +55060,11 @@ async function loadNotifications() {
 
   }
 
+  // Collapse repeated activity into one row per sender and notification type.
+  // The newest row remains the tap target; counts are display-only and do not
+  // modify or delete any notification records in Supabase.
+  notifications = groupNotificationsForDisplay(notifications);
+
   renderNotifications(
     notifications
   );
@@ -55083,14 +55088,28 @@ async function loadNotifications() {
     const requestCards = document.createElement("div");
     requestCards.id = "saNotificationPermissionRequestCards";
     requestCards.style.cssText = "display:grid;gap:10px;padding:10px 12px 16px;";
+
+    // One permission decision card per sender/category, not one per message.
+    const permissionGroups = new Map();
     visiblePermissionRequests.forEach(request => {
+      const senderKey = request.sender_id ? String(request.sender_id) : `legacy:${request.id}`;
+      const key = `${senderKey}|${request.category || "other"}`;
+      if (!permissionGroups.has(key)) permissionGroups.set(key, []);
+      permissionGroups.get(key).push(request);
+    });
+
+    permissionGroups.forEach(group => {
+      const request = group[0];
+      const requestIds = group.map(item => item.id);
       const card = document.createElement("section");
       card.style.cssText = "padding:14px;border:1px solid var(--border-color,rgba(138,43,226,.45));border-radius:14px;background:var(--card-bg,rgba(138,43,226,.09));color:var(--text-color,inherit);";
       const title = document.createElement("div");
-      title.textContent = "Notification permission request";
+      title.textContent = `${request.sender_name || "Someone"} · ${request.category || "other"} notification request${group.length > 1 ? ` · ${group.length}` : ""}`;
       title.style.cssText = "font-weight:750;font-size:14px;margin-bottom:6px;";
       const message = document.createElement("div");
-      message.textContent = request.message || "Someone tried to send you a notification.";
+      message.textContent = group.length > 1
+        ? `${request.sender_name || "Someone"} has ${group.length} pending ${request.category || "other"} notification requests.`
+        : (request.message || "Someone tried to send you a notification.");
       message.style.cssText = "font-size:13px;line-height:1.45;margin-bottom:12px;";
       const controls = document.createElement("div");
       controls.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:8px;";
@@ -55111,10 +55130,14 @@ async function loadNotifications() {
           controls.querySelectorAll("button").forEach(b => b.disabled = true);
           status.textContent = "Saving your choice…";
           try {
-            const { data: result, error: responseError } = await supabase.functions.invoke("respond-notification-permission", {
-              body: { request_id: request.id, action }
-            });
-            if (responseError || !result?.success) throw responseError || new Error(result?.error || "Could not save your choice");
+            for (const requestId of requestIds) {
+              const { data: result, error: responseError } = await supabase.functions.invoke("respond-notification-permission", {
+                body: { request_id: requestId, action }
+              });
+              if (responseError || !result?.success) {
+                throw responseError || new Error(result?.error || "Could not save your choice");
+              }
+            }
             card.remove();
             await loadNotifications();
           } catch (responseFailure) {
@@ -56296,6 +56319,42 @@ function mergeFromServer(
 }
 
 // =====================================================
+// GROUP NOTIFICATIONS FOR DISPLAY
+// =====================================================
+function groupNotificationsForDisplay(items) {
+  const groups = new Map();
+  (Array.isArray(items) ? items : []).forEach(item => {
+    const type = String(item.type || "other");
+    const sender = String(item.sender_id || "unknown");
+    const target = [item.post_id, item.comment_id, item.story_id, item.conversation_id]
+      .filter(Boolean).join(":");
+    // Messages are grouped by sender. Other activity is grouped by sender,
+    // type and target so unrelated posts/comments are not merged together.
+    const key = type === "message" || type === "message_reaction"
+      ? `${type}|${sender}`
+      : `${type}|${sender}|${target}`;
+    if (!groups.has(key)) {
+      groups.set(key, { ...item, count: Math.max(1, Number(item.count) || 1), groupedIds: [item.id] });
+      return;
+    }
+    const group = groups.get(key);
+    group.count += Math.max(1, Number(item.count) || 1);
+    group.groupedIds.push(item.id);
+    group.read = group.read === true && item.read === true;
+    const itemTime = new Date(item.last_time || item.created_at || 0).getTime();
+    const groupTime = new Date(group.last_time || group.created_at || 0).getTime();
+    if (itemTime > groupTime) {
+      const count = group.count;
+      const groupedIds = group.groupedIds;
+      Object.assign(group, item, { count, groupedIds });
+    }
+  });
+  return [...groups.values()].sort((a, b) =>
+    new Date(b.last_time || b.created_at || 0) - new Date(a.last_time || a.created_at || 0)
+  );
+}
+
+// =====================================================
 // RENDER NOTIFICATIONS
 // =====================================================
 
@@ -56626,6 +56685,7 @@ const bg =
 
               ${text}
               ${(n.type === "message" || n.type === "message_reaction") ? '<span class="notification-message-kind" data-notification-message-kind style="display:inline-flex;align-items:center;margin-left:7px;padding:2px 7px;border-radius:10px;background:rgba(138,43,226,.16);color:#c9a5ff;font-size:11px;font-weight:700;vertical-align:middle;">Message</span>' : ''}
+              ${Number(n.count || 1) > 1 ? `<span aria-label="${Number(n.count)} notifications" style="display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 7px;margin-left:8px;border-radius:999px;background:var(--sa-accent,#8a2be2);color:#fff;font-size:11px;font-weight:800;vertical-align:middle;">${Number(n.count)}</span>` : ''}
 
             </div>
 
