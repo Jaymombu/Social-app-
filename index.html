@@ -51169,6 +51169,46 @@ async function refreshOpenChatMessages(userId) {
   }
 }
 
+// Reconcile the currently open conversation whenever the app returns from
+// Android background. Realtime delivery can be suspended while the WebView is
+// hidden, so a message may exist in Supabase without a complete DOM bubble.
+// Run after the page is visible and retry briefly if another chat refresh owns
+// the shared lock. This does not navigate, reload, or call startApp().
+window.scheduleOpenChatResumeSync = function () {
+  clearTimeout(window.__chatResumeSyncTimer);
+  if (document.visibilityState !== "visible") return;
+
+  let attempts = 0;
+  const run = async () => {
+    if (document.visibilityState !== "visible" || !isChatScreenVisible() || !currentChatUser) return;
+    const userId = String(currentChatUser);
+    const chat = document.getElementById("chatMessages");
+    if (!chat || !chat.isConnected || String(chat.dataset.chatUserId || "") !== userId) return;
+
+    if (window.__chatIncrementalRefreshInProgress && attempts < 4) {
+      attempts++;
+      window.__chatResumeSyncTimer = setTimeout(run, 900);
+      return;
+    }
+
+    await window.refreshOpenChatMessages?.(userId);
+  };
+
+  window.__chatResumeSyncTimer = setTimeout(run, 650);
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    window.scheduleOpenChatResumeSync?.();
+  } else {
+    clearTimeout(window.__chatResumeSyncTimer);
+  }
+});
+
+window.addEventListener("pageshow", () => {
+  window.scheduleOpenChatResumeSync?.();
+}, { passive: true });
+
 function startChatStatusPolling(userId) {
   // Do one immediate status refresh when a chat opens. The app-wide
   // reconcileMessageState timer already refreshes delivery/read indicators
