@@ -5888,6 +5888,27 @@ body:not(.dark) #chatMessages .chatMessage.mine-message{
   color:#fff !important;
 }
 </style>
+<style id="sender-media-no-blue-frame">
+/* Sender photo/video should sit cleanly on the chat surface, not inside the
+   blue text-message bubble. Keep controls and any caption readable. */
+#chatMessages .chatMessage.mine-message:has(img[data-chat-media-open="true"]),
+#chatMessages .chatMessage.mine-message:has(video[data-chat-media-open="true"]){
+  background:transparent !important;
+  border:0 !important;
+  box-shadow:none !important;
+  padding:0 !important;
+}
+#chatMessages .chatMessage.mine-message:has(img[data-chat-media-open="true"]) > div:first-child,
+#chatMessages .chatMessage.mine-message:has(video[data-chat-media-open="true"]) > div:first-child{
+  background:transparent !important;
+}
+#chatMessages .chatMessage.mine-message img[data-chat-media-open="true"],
+#chatMessages .chatMessage.mine-message video[data-chat-media-open="true"]{
+  border:0 !important;
+  outline:0 !important;
+  box-shadow:none !important;
+}
+</style>
 </head>
 <body class="dark">
   
@@ -51079,6 +51100,38 @@ function isChatScreenVisible(){
   return d !== "none" && el.style.visibility !== "hidden";
 }
 
+// Keep reaction chips synchronized independently from message rows. A reaction
+// is a child record, so message INSERT/UPDATE events alone cannot update an
+// already-rendered bubble when someone reacts later.
+window.syncMessageReactionChip = function(messageId, reactions) {
+  const bubble = document.getElementById(String(messageId || ""));
+  if (!bubble) return false;
+  const rows = Array.isArray(reactions) ? reactions : [];
+  let row = bubble.querySelector(".messageReactions");
+  if (!rows.length) {
+    row?.remove();
+    return true;
+  }
+  const myId = session?.user?.id || currentUser?.id || window.currentUser?.id || null;
+  const mine = myId ? [...rows].reverse().find(r => String(r.user_id || r.userId || r.uid) === String(myId)) : null;
+  const shown = mine || rows[rows.length - 1];
+  if (!shown?.reaction) {
+    row?.remove();
+    return true;
+  }
+  const emoji = String(shown.reaction);
+  if (!row) {
+    row = document.createElement("div");
+    row.className = "messageReactions";
+    row.style.cssText = "display:flex;align-items:center;gap:3px;margin-top:4px;margin-bottom:-2px;padding-left:4px;white-space:nowrap;";
+    const time = bubble.querySelector(".messageTime");
+    bubble.insertBefore(row, time || null);
+  }
+  row.style.justifyContent = bubble.classList.contains("mine-message") ? "flex-end" : "flex-start";
+  row.innerHTML = `<div style="font-size:14px;cursor:pointer;" onclick="event.stopPropagation();showReactionDetails('${String(messageId)}','${escapeHtml(emoji)}')">${escapeHtml(emoji)} ${rows.length}</div>`;
+  return true;
+};
+
 function updateChatMessageStatus(message) {
   if (!message?.id || !session?.user) return;
   if (message.sender_id !== session.user.id) return;
@@ -51177,6 +51230,7 @@ async function refreshOpenChatMessages(userId) {
       if (msg.sender_id === myId && msg.deleted_for_sender === true) continue;
       const existingBubble = document.getElementById(String(msg.id));
       if (existingBubble) {
+        window.syncMessageReactionChip?.(msg.id, msg.reactions || []);
         // A message may have arrived while the app was backgrounded and been
         // painted from a partial Realtime payload. On resume, inspect the
         // existing bubble instead of treating its ID as proof that it is
@@ -51329,7 +51383,10 @@ function startOpenChatMessageSync(userId) {
       for (const msg of data) {
         if (msg.sender_id !== myId && msg.deleted_for_receiver === true) continue;
         if (msg.sender_id === myId && msg.deleted_for_sender === true) continue;
-        if (document.getElementById(String(msg.id))) continue;
+        if (document.getElementById(String(msg.id))) {
+          window.syncMessageReactionChip?.(msg.id, msg.reactions || []);
+          continue;
+        }
 
         const appended = await window.appendInstantChatMessage?.(msg);
         if (appended === true) added = true;
@@ -63347,6 +63404,28 @@ if (!window.messagesSubscription) {
           isChatScreenVisible()) {
         updateChatMessageStatus(msg);
       }
+    })
+    .on("postgres_changes", { event: "*", schema: "public", table: "message_reactions" }, async payload => {
+      const reactionRow = payload.new || payload.old;
+      const messageId = reactionRow?.message_id;
+      if (!messageId || !currentUser?.id || !currentChatUser || !isChatScreenVisible()) return;
+      const bubble = document.getElementById(String(messageId));
+      if (!bubble) return;
+      const { data: message, error: messageError } = await supabase
+        .from("messages")
+        .select("id,sender_id,receiver_id")
+        .eq("id", messageId)
+        .maybeSingle();
+      if (messageError || !message) return;
+      const belongsToOpenChat =
+        (String(message.sender_id) === String(currentUser.id) && String(message.receiver_id) === String(currentChatUser)) ||
+        (String(message.sender_id) === String(currentChatUser) && String(message.receiver_id) === String(currentUser.id));
+      if (!belongsToOpenChat) return;
+      const { data: reactions, error: reactionsError } = await supabase
+        .from("message_reactions")
+        .select("user_id,reaction")
+        .eq("message_id", messageId);
+      if (!reactionsError) window.syncMessageReactionChip?.(messageId, reactions || []);
     })
     .subscribe((status) => {
       console.log("🌐 global messages realtime status", status);
