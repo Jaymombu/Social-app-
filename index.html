@@ -49409,6 +49409,23 @@ openChat(
 
 };
 
+// Normalize legacy and MIME-style chat attachment types in one place.
+// Older message rows may store image/jpeg, video/mp4, photo, or rely on
+// the original filename rather than the exact strings "image" / "video".
+window.getChatMessageMediaKind = function(message) {
+  if (!message) return "text";
+  const rawType = String(message.media_type || message.type || "").toLowerCase().trim();
+  const fileName = String(message.file_name || message.filename || "").toLowerCase();
+  const mediaUrl = String(message.media_url || message.url || "").toLowerCase();
+  const audioUrl = String(message.audio_url || "").toLowerCase();
+  const source = `${fileName} ${mediaUrl} ${audioUrl}`;
+  if (audioUrl || /^(audio|voice|voice_note)(\/|$)/.test(rawType) || /\.(mp3|m4a|aac|ogg|wav|opus)(?:[?#]|$)/i.test(source)) return "voice";
+  if (/^(video|movie)(\/|$)/.test(rawType) || /video/.test(rawType) || /\.(mp4|webm|mov|m4v|3gp|mkv)(?:[?#]|$)/i.test(source)) return "video";
+  if (/^(image|photo|picture)(\/|$)/.test(rawType) || /image/.test(rawType) || /\.(png|jpe?g|gif|webp|heic|heif|bmp)(?:[?#]|$)/i.test(source)) return "image";
+  if (message.media_url || message.file_name || message.filename) return "file";
+  return "text";
+};
+
 async function loadMessages(chatUserId = currentChatUser, openToken = window.__chatOpenToken) {
 
   // Never use a later value of currentChatUser to finish an older request.
@@ -49897,7 +49914,7 @@ ${
         class="chat-reply-media-preview"
         data-chat-reply-open="${msg.replied.media_url ? "media" : "message"}"
         data-chat-media-url="${msg.replied.media_url ? escapeHtml(String(msg.replied.media_url)) : ""}"
-        data-chat-media-type="${msg.replied.media_url ? (msg.replied.media_type === "video" ? "video" : "image") : ""}"
+        data-chat-media-type="${msg.replied.media_url ? (window.getChatMessageMediaKind(msg.replied) === "video" ? "video" : "image") : ""}"
         data-chat-message-id="${msg.replied.id || ""}"
         style="
           background:rgba(127,127,127,.12);
@@ -49912,9 +49929,9 @@ ${
           overflow:hidden;
         ">
         <div style="font-size:12px;opacity:.72;margin-bottom:5px;">↩ Reply</div>
-        ${msg.replied.media_url && msg.replied.media_type === "image"
+        ${msg.replied.media_url && window.getChatMessageMediaKind(msg.replied) === "image"
           ? `<img src="${msg.replied.media_url}" alt="Replied photo" style="display:block;width:min(180px,100%);max-height:130px;object-fit:cover;border-radius:9px;margin-bottom:5px;">`
-          : msg.replied.media_url && msg.replied.media_type === "video"
+          : msg.replied.media_url && window.getChatMessageMediaKind(msg.replied) === "video"
             ? `<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;background:rgba(127,127,127,.12);border-radius:9px;margin-bottom:5px;">🎥 <span>Video</span></div>`
             : ""
         }
@@ -49922,9 +49939,9 @@ ${
           ${
             msg.replied.content
               ? escapeHtml(msg.replied.content)
-              : msg.replied.media_type === "image"
+              : window.getChatMessageMediaKind(msg.replied) === "image"
                 ? "📷 Photo"
-                : msg.replied.media_type === "video"
+                : window.getChatMessageMediaKind(msg.replied) === "video"
                   ? "🎥 Video"
                   : "Message"
           }
@@ -49935,17 +49952,17 @@ ${
 }
 
 ${
-  msg.media_type === "image"
+  window.getChatMessageMediaKind(msg) === "image"
       ? (isChatViewOnceMessage(msg)
-          ? `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(msg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(msg.media_url || ""))}" data-chat-media-type="image" data-message-id="${escapeHtml(String(msg.id))}" style="background:${mine ? "#0084ff" : "var(--surface-2,#222)"};color:white;"><div class="vo-icon">◉</div><div><div class="vo-title">Photo · View once</div><div class="vo-sub">${isChatViewOnceUsed(msg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`
+          ? `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(msg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(msg.media_url || ""))}" data-chat-media-type="image" data-message-id="${escapeHtml(String(msg.id))}" style="background:${mine ? "#0084ff" : (document.body.classList.contains("dark") ? "#252525" : "#f1f1f1")};color:${mine || document.body.classList.contains("dark") ? "white" : "#222"};"><div class="vo-icon">◉</div><div><div class="vo-title">Photo · View once</div><div class="vo-sub">${isChatViewOnceUsed(msg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`
           : `<img src="${msg.media_url}" data-chat-media-open="true" data-chat-media-url="${escapeHtml(String(msg.media_url))}" data-chat-media-type="image" data-message-id="${msg.id}" style="max-width:100%;width:auto;height:auto;max-height:320px;object-fit:contain;display:block;margin:auto;border-radius:16px;margin-bottom:6px;cursor:pointer;"/>`)
       : ""
   }
 
         ${
-          msg.media_type === "video"
+          window.getChatMessageMediaKind(msg) === "video"
             ? (isChatViewOnceMessage(msg)
-                ? `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(msg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(msg.media_url || ""))}" data-chat-media-type="video" data-message-id="${escapeHtml(String(msg.id))}" style="background:${mine ? "#0084ff" : "var(--surface-2,#222)"};color:white;"><div class="vo-icon">▶</div><div><div class="vo-title">Video · View once</div><div class="vo-sub">${isChatViewOnceUsed(msg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`
+                ? `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(msg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(msg.media_url || ""))}" data-chat-media-type="video" data-message-id="${escapeHtml(String(msg.id))}" style="background:${mine ? "#0084ff" : (document.body.classList.contains("dark") ? "#252525" : "#f1f1f1")};color:${mine || document.body.classList.contains("dark") ? "white" : "#222"};"><div class="vo-icon">▶</div><div><div class="vo-title">Video · View once</div><div class="vo-sub">${isChatViewOnceUsed(msg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`
                 : `<video src="${msg.media_url}" ${selectionMode ? "" : "controls"} data-chat-media-open="true" data-chat-media-url="${escapeHtml(String(msg.media_url))}" data-chat-media-type="video" data-message-id="${msg.id}" style="width:100%;max-width:260px;max-height:320px;object-fit:cover;border-radius:16px;margin-bottom:6px;background:black;cursor:pointer;"></video>`)
             : ""
         }
@@ -50176,12 +50193,38 @@ window.appendInstantChatMessage = function(msg) {
     const anchorId = anchorNode?.id || null;
     const anchorTop = anchorNode ? anchorNode.getBoundingClientRect().top - chatBoxBefore.top : 0;
 
-    let renderMsg = msg;
-    if (msg.media_url) {
+    // Re-read the canonical row for realtime inserts. Some Realtime payloads
+    // arrive before all message fields are present in the client-side object;
+    // using the saved row prevents an empty bubble being painted from a
+    // partial payload. Keep the original payload as a safe fallback.
+    let renderMsg = { ...msg };
+    try {
+      const { data: canonicalMessage, error: canonicalError } = await supabase
+        .from("messages")
+        .select("*")
+        .eq("id", messageId)
+        .maybeSingle();
+      if (!canonicalError && canonicalMessage) {
+        renderMsg = { ...msg, ...canonicalMessage };
+      }
+    } catch (error) {
+      console.warn("Could not refresh incoming message row:", error);
+    }
+
+    let mediaUrlResolved = !renderMsg.media_url;
+    if (renderMsg.media_url) {
       try {
-        const signedUrl = await window.getAuthorizedStorageUrl("chat-media", msg.media_url, 900);
-        if (signedUrl) renderMsg = { ...msg, media_url: signedUrl };
+        const signedUrl = await window.getAuthorizedStorageUrl("chat-media", renderMsg.media_url, 900);
+        if (signedUrl && /^https?:\/\//i.test(String(signedUrl))) {
+          renderMsg = { ...renderMsg, media_url: signedUrl };
+          mediaUrlResolved = true;
+        } else {
+          // Never put a storage:// or private object path into an <img>/<video>
+          // src. That creates the small dark, empty-looking bubble in WebView.
+          mediaUrlResolved = false;
+        }
       } catch (error) {
+        mediaUrlResolved = false;
         console.warn("Could not resolve chat media URL for instant message:", error);
       }
     }
@@ -50202,21 +50245,33 @@ window.appendInstantChatMessage = function(msg) {
     bubble.className = "chatMessage instant-chat-message";
     bubble.style.cssText = `background:${mine ? "#0084ff" : "#222"};color:white;padding:10px 12px;border-radius:18px;max-width:75%;display:flex;flex-direction:column;gap:0;position:relative;overflow:visible;`;
 
+    const mediaKind = window.getChatMessageMediaKind(renderMsg);
     let media = "";
-    if (renderMsg.media_type === "image" && renderMsg.media_url) {
+    if (mediaKind === "image" && renderMsg.media_url && mediaUrlResolved) {
       if (isChatViewOnceMessage(renderMsg)) {
-        media = `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(renderMsg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="image" data-message-id="${escapeHtml(messageId)}" style="background:${mine ? "#0084ff" : "var(--surface-2,#222)"};color:white;"><div class="vo-icon">◉</div><div><div class="vo-title">Photo · View once</div><div class="vo-sub">${isChatViewOnceUsed(renderMsg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`;
+        media = `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(renderMsg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="image" data-message-id="${escapeHtml(messageId)}" style="background:${mine ? "#0084ff" : (document.body.classList.contains("dark") ? "#252525" : "#f1f1f1")};color:${mine || document.body.classList.contains("dark") ? "white" : "#222"};"><div class="vo-icon">◉</div><div><div class="vo-title">Photo · View once</div><div class="vo-sub">${isChatViewOnceUsed(renderMsg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`;
       } else {
         media = `<img src="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-open="true" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="image" data-message-id="${escapeHtml(messageId)}" style="max-width:100%;max-height:320px;object-fit:contain;display:block;border-radius:16px;margin-bottom:6px;cursor:pointer;">`;
       }
-    } else if (renderMsg.media_type === "video" && renderMsg.media_url) {
+    } else if (mediaKind === "video" && renderMsg.media_url && mediaUrlResolved) {
       if (isChatViewOnceMessage(renderMsg)) {
-        media = `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(renderMsg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="video" data-message-id="${escapeHtml(messageId)}" style="background:${mine ? "#0084ff" : "var(--surface-2,#222)"};color:white;"><div class="vo-icon">▶</div><div><div class="vo-title">Video · View once</div><div class="vo-sub">${isChatViewOnceUsed(renderMsg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`;
+        media = `<div class="chat-view-once-bubble" data-chat-media-open="true" data-chat-view-once="true" data-chat-view-once-used="${isChatViewOnceUsed(renderMsg) ? "true" : "false"}" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="video" data-message-id="${escapeHtml(messageId)}" style="background:${mine ? "#0084ff" : (document.body.classList.contains("dark") ? "#252525" : "#f1f1f1")};color:${mine || document.body.classList.contains("dark") ? "white" : "#222"};"><div class="vo-icon">▶</div><div><div class="vo-title">Video · View once</div><div class="vo-sub">${isChatViewOnceUsed(renderMsg) ? "Opened" : (mine ? "Sent" : "Tap to view once")}</div></div></div>`;
       } else {
         media = `<video src="${escapeHtml(String(renderMsg.media_url))}" controls data-chat-media-open="true" data-chat-media-url="${escapeHtml(String(renderMsg.media_url))}" data-chat-media-type="video" data-message-id="${escapeHtml(messageId)}" style="width:100%;max-width:260px;max-height:320px;object-fit:cover;border-radius:16px;margin-bottom:6px;background:black;cursor:pointer;"></video>`;
       }
+    } else if (mediaKind === "voice") {
+      media = `<div class="chat-attachment-fallback" style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:14px;background:${mine ? "rgba(0,0,0,.12)" : (document.body.classList.contains("dark") ? "#252525" : "#f1f1f1")};color:${mine || document.body.classList.contains("dark") ? "#fff" : "#222"};"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v20M8 6v12M4 9v6M16 6v12M20 9v6"/></svg><span>Voice message</span></div>`;
+    } else if (mediaKind === "file") {
+      const attachmentName = escapeHtml(String(renderMsg.file_name || renderMsg.filename || "File attachment").replace(/^__VIEW_ONCE(?:_USED)?__/, ""));
+      media = `<div class="chat-attachment-fallback" style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:14px;background:${mine ? "rgba(0,0,0,.12)" : (document.body.classList.contains("dark") ? "#252525" : "#f1f1f1")};color:${mine || document.body.classList.contains("dark") ? "#fff" : "#222"};"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span>${attachmentName}</span></div>`;
+    } else if ((mediaKind === "image" || mediaKind === "video") && renderMsg.media_url && !mediaUrlResolved) {
+      const unavailableLabel = mediaKind === "video" ? "Video unavailable" : "Photo unavailable";
+      media = `<div class="chat-attachment-fallback" style="display:flex;align-items:center;gap:10px;padding:12px 14px;min-width:150px;border-radius:14px;background:${mine ? "rgba(0,0,0,.12)" : (document.body.classList.contains("dark") ? "#252525" : "#f1f1f1")};color:${mine || document.body.classList.contains("dark") ? "#fff" : "#222"};"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 14 3-3 5 5M14 9h.01"/></svg><span>${unavailableLabel}</span></div>`;
     }
     const content = renderMsg.content ? `<div style="word-break:break-word;">${escapeHtml(String(renderMsg.content))}</div>` : "";
+    if (!media && !content) {
+      media = `<div style="word-break:break-word;min-width:36px;min-height:20px;">Message</div>`;
+    }
     const status = mine ? (renderMsg.seen ? `<span class="messageStatus seen">✓✓</span>` : renderMsg.delivered ? `<span class="messageStatus delivered">✓✓</span>` : `<span class="messageStatus sent">✓</span>`) : "";
     let reactionHtml = "";
     const instantReactions = Array.isArray(renderMsg.reactions) ? renderMsg.reactions : [];
