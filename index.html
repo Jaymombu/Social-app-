@@ -60901,6 +60901,55 @@ if (requestedUserId) {
 // =====================================================
 
 // =====================================================
+// ANDROID BACK FALLBACK — USE THE SAME REAL HISTORY CONTROLLER
+// =====================================================
+// Android WebView can occasionally report no native Back entry even while
+// SocialApp's in-memory navigation mirror still contains a valid parent
+// screen. Recreate one genuine History API transition in that rare case,
+// then let the single popstate controller below perform all screen cleanup
+// and restoration. Never dispatch a synthetic PopStateEvent.
+window.handleAndroidBack = function () {
+    try {
+        const nav = window.appNavigation;
+        if (!nav || nav.restoring) return "BUSY";
+
+        const previous = Array.isArray(nav.stack) && nav.stack.length
+            ? nav.stack[nav.stack.length - 1]
+            : null;
+        if (!previous?.screen) return "NO_PREVIOUS";
+
+        const current = nav.current;
+        if (!current?.screen) return "NO_PREVIOUS";
+
+        const epoch = window.__socialAppHistoryEpoch;
+        const previousState = {
+            appScreen: previous.screen,
+            data: { ...(previous.data || {}) },
+            scrollY: Number(previous.scrollY) || 0,
+            __socialAppHistoryEpoch: epoch
+        };
+        const currentState = {
+            appScreen: current.screen,
+            data: { ...(current.data || {}) },
+            scrollY: Number(current.scrollY) || 0,
+            __socialAppHistoryEpoch: epoch
+        };
+
+        // Replace the lone current entry with its valid parent, append the
+        // current screen as the forward entry, then perform a real traversal.
+        // The normal popstate controller receives the parent state and keeps
+        // all existing overlay, story, chat, scroll and cleanup logic intact.
+        history.replaceState(previousState, "", location.pathname + location.search + "#" + previous.screen);
+        history.pushState(currentState, "", location.pathname + location.search + "#" + current.screen);
+        history.back();
+        return "TRAVERSING";
+    } catch (error) {
+        console.warn("Android Back fallback failed:", error);
+        return "ERROR: " + String(error);
+    }
+};
+
+// =====================================================
 // BROWSER / ANDROID BACK
 // =====================================================
 
