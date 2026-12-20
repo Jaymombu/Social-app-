@@ -5909,6 +5909,12 @@ body:not(.dark) #chatMessages .chatMessage.mine-message{
   box-shadow:none !important;
 }
 </style>
+
+<style id="comment-replies-link-style">
+.comment-replies-toggle { -webkit-tap-highlight-color: transparent; }
+.comment-replies-toggle:active { opacity: .7; }
+.comment-replies-toggle:focus-visible { text-decoration: underline; }
+</style>
 </head>
 <body class="dark">
   
@@ -17464,20 +17470,16 @@ window.ensureCommentInDOM = async function(commentId) {
         return null;
     }
 
-    // =================================================
-    // KEEP THREAD OPEN
-    // =================================================
-
-    parentReplies.style.display =
-        "block";
-
+    // Preserve this parent's independent open/closed state.
     window.expandedReplies =
         window.expandedReplies ||
         new Set();
 
-    window.expandedReplies.add(
-        parentId
-    );
+    const parentThreadIsOpen =
+        window.expandedReplies.has(parentId);
+
+    parentReplies.style.display =
+        parentThreadIsOpen ? "block" : "none";
 
     // =================================================
     // INITIALIZE REPLY PAGE STATE
@@ -17523,7 +17525,9 @@ window.ensureCommentInDOM = async function(commentId) {
             "block";
 
         threadButton.textContent =
-            "Hide replies";
+            parentThreadIsOpen
+                ? "Hide replies"
+                : "View replies";
     }
 
     // =================================================
@@ -19198,14 +19202,24 @@ ondblclick="
                         );
                     "
 
+                    class="comment-replies-toggle"
+                    aria-expanded="false"
                     style="
                         display:none;
+                        appearance:none;
                         border:0;
-                        background:none;
-                        color:#8e8e8e;
+                        outline:0;
+                        background:transparent;
+                        box-shadow:none;
+                        border-radius:0;
+                        color:#9b9b9b;
                         font-size:12px;
-                        padding:4px 0;
+                        font-weight:600;
+                        line-height:1.35;
+                        padding:3px 0;
+                        margin:2px 0 4px;
                         cursor:pointer;
+                        text-align:left;
                     "
                 >
                     View replies
@@ -19341,7 +19355,7 @@ window.loadReplies = async function(parentId) {
             loading.style.cssText = `
                 color:#888;
                 font-size:12px;
-                padding:8px 0;
+                padding:8px 0 8px 24px;
             `;
 
             container.appendChild(
@@ -19420,22 +19434,11 @@ window.loadReplies = async function(parentId) {
             );
 
   // =================================================
-        // REMOVE LOADING INDICATOR
-  // =================================================
-
-        loading?.remove();
-
-  // =================================================
-        // ERROR
-  // =================================================
-
+        // Keep the loader visible until the complete reply batch is ready.
+        // This prevents an empty flash between the network response and render.
         if (error) {
-
-            console.error(
-                "❌ loadReplies error:",
-                error
-            );
-
+            loading?.remove();
+            console.error("❌ loadReplies error:", error);
             return;
         }
 
@@ -19455,6 +19458,8 @@ window.loadReplies = async function(parentId) {
     // =================================================
 
         if (replies.length === 0) {
+
+            loading?.remove();
 
             if (page === 0) {
 
@@ -19523,109 +19528,44 @@ window.loadReplies = async function(parentId) {
         // RENDER REPLIES
   // =================================================
 
-        for (
-            const reply of replies
-        ) {
+        const newlyRenderedReplies = [];
+        const replyMarkup = [];
 
-            if (!reply?.id) {
-                continue;
-            }
-
-            const replyId =
-                String(reply.id);
-
-            console.log(
-                "🧩 Rendering reply:",
-                {
-                    id: replyId,
-                    parent_id: reply.parent_id,
-                    user_id: reply.user_id,
-                    reply_to_user_id:
-                        reply.reply_to_user_id
-                }
-            );
-
-    // ---------------------------------------------
-            // DUPLICATE CHECK
-    // ---------------------------------------------
-
-            if (
-                document.getElementById(
-                    "comment-" + replyId
-                )
-            ) {
-
-                continue;
-
-            }
-
-    // ---------------------------------------------
-            // RENDER EXACT REPLY
-    // ---------------------------------------------
-
-            container.insertAdjacentHTML(
-                "beforeend",
-                renderReply(reply)
-            );
-
-    // ---------------------------------------------
-            // MARK AS READ
-    // ---------------------------------------------
-
-            if (
-                myId &&
-                !reply.comment_reads?.some(
-                    r =>
-                        String(r.user_id) ===
-                        String(myId)
-                )
-            ) {
-
-                const {
-                    error: readError
-                } = await supabase
-                    .from("comment_reads")
-                    .upsert(
-                        {
-                            comment_id:
-                                reply.id,
-
-                            user_id:
-                                myId
-                        },
-                        {
-                            onConflict:
-                                "comment_id,user_id"
-                        }
-                    );
-
-                if (readError) {
-
-                    console.warn(
-                        "⚠️ Could not mark reply as read:",
-                        readError
-                    );
-
-                }
-
-            }
-
-    // ---------------------------------------------
-            // CHECK FOR NESTED REPLIES
-    // ---------------------------------------------
-
-            if (
-                typeof loadNestedReplyButton ===
-                "function"
-            ) {
-
-                await loadNestedReplyButton(
-                    replyId
-                );
-
-            }
-
+        // Build the full batch before changing the visible thread.
+        for (const reply of replies) {
+            if (!reply?.id) continue;
+            const replyId = String(reply.id);
+            if (document.getElementById("comment-" + replyId)) continue;
+            replyMarkup.push(renderReply(reply));
+            newlyRenderedReplies.push({ reply, replyId });
         }
+
+        if (replyMarkup.length) {
+            container.insertAdjacentHTML("beforeend", replyMarkup.join(""));
+        }
+
+        // Replace the loader with all replies in one DOM update.
+        loading?.remove();
+
+        // Mark-as-read and nested-count work no longer delays card rendering.
+        await Promise.all(newlyRenderedReplies.map(async ({ reply, replyId }) => {
+            const tasks = [];
+            if (myId && !reply.comment_reads?.some(r => String(r.user_id) === String(myId))) {
+                tasks.push((async () => {
+                    const { error: readError } = await supabase
+                        .from("comment_reads")
+                        .upsert(
+                            { comment_id: reply.id, user_id: myId },
+                            { onConflict: "comment_id,user_id" }
+                        );
+                    if (readError) console.warn("⚠️ Could not mark reply as read:", readError);
+                })());
+            }
+            if (typeof loadNestedReplyButton === "function") {
+                tasks.push(loadNestedReplyButton(replyId));
+            }
+            await Promise.allSettled(tasks);
+        }));
 
    // =================================================
         // ADVANCE PAGE
@@ -19635,40 +19575,26 @@ window.loadReplies = async function(parentId) {
             page + 1;
 
   // =================================================
-        // KEEP THREAD OPEN
+        // RESPECT THE LATEST USER-REQUESTED STATE
+        // A user may hide the thread while this async
+        // request is still in flight. Never reopen it
+        // automatically when the request completes.
   // =================================================
 
         window.expandedReplies =
             window.expandedReplies ||
             new Set();
 
-        window.expandedReplies.add(
-            exactParentId
-        );
+        const threadIsStillOpen =
+            window.expandedReplies.has(exactParentId);
 
         container.style.display =
-            "block";
+            threadIsStillOpen ? "block" : "none";
 
   // =================================================
-        // UPDATE THREAD BUTTON
-  // =================================================
+        // Use the guarded central updater; avoid competing count requests.
+        await window.refreshReplyThreadControl(exactParentId);
 
-        const threadButton =
-            document.getElementById(
-                "threadBtn-" + exactParentId
-            );
-
-        if (threadButton) {
-
-            threadButton.style.display =
-                "block";
-
-            threadButton.textContent =
-                "Hide replies";
-
-        }
-
-  // =================================================
         // LOAD MORE
   // =================================================
 
@@ -19814,605 +19740,79 @@ window.loadReplies = async function(parentId) {
 // SAFE / DUPLICATE-SAFE / THREAD-SAFE
 // =====================================================
 
-window.loadNestedReplyButton = async function(parentId) {
+// One authoritative count/state renderer for each comment's DIRECT replies.
+window.refreshReplyThreadControl = async function(parentId) {
+    if (parentId === null || parentId === undefined || parentId === "") return;
+    const id = String(parentId);
+    window.replyCountRequestIds = window.replyCountRequestIds || {};
+    const requestId = (window.replyCountRequestIds[id] || 0) + 1;
+    window.replyCountRequestIds[id] = requestId;
 
-    if (!parentId) {
-        return;
-    }
+    const parentCard = document.getElementById("comment-" + id);
+    if (!parentCard) return;
 
-    const exactParentId =
-        String(parentId);
-
-    console.log(
-        "🔘 CHECK NESTED REPLIES:",
-        exactParentId
-    );
-
-
-    // =====================================================
-    // FIND PARENT COMMENT
-    // =====================================================
-
-    const parentCard =
-        document.getElementById(
-            "comment-" + exactParentId
-        );
-
-    if (!parentCard) {
-
-        console.warn(
-            "⚠️ Parent comment not in DOM:",
-            exactParentId
-        );
-
-        return;
-    }
-
-
-    // =====================================================
-    // FIND OR CREATE REPLIES CONTAINER
-    // =====================================================
-
-    let repliesContainer =
-        document.getElementById(
-            "replies-" + exactParentId
-        );
-
-
+    let repliesContainer = document.getElementById("replies-" + id);
     if (!repliesContainer) {
-
-        repliesContainer =
-            document.createElement("div");
-
-        repliesContainer.id =
-            "replies-" + exactParentId;
-
-        repliesContainer.className =
-            "nestedReplies";
-
-repliesContainer.style.cssText = `
-    display:none;
-    position:relative;
-    width:100%;
-    max-width:100%;
-    margin:3px 0;
-    padding:0;
-    box-sizing:border-box;
-`;
-
-repliesContainer.insertAdjacentHTML(
-    "afterbegin",
-    `<div class="nestedReplyConnector" aria-hidden="true" style="position:absolute;left:31px;top:0;bottom:0;width:2px;background:#292929;pointer-events:none;z-index:0;"></div>`
-);
-
-        /*
-         * Replies are placed AFTER the
-         * comment card.
-         */
-
-        parentCard.parentNode.insertBefore(
-            repliesContainer,
-            parentCard.nextSibling
-        );
-
+        repliesContainer = document.createElement("div");
+        repliesContainer.id = "replies-" + id;
+        repliesContainer.className = "nestedReplies";
+        repliesContainer.style.cssText = "display:none;position:relative;width:100%;max-width:100%;margin:3px 0;padding:0;box-sizing:border-box;";
+        repliesContainer.insertAdjacentHTML("afterbegin", '<div class="nestedReplyConnector" aria-hidden="true" style="position:absolute;left:31px;top:0;bottom:0;width:2px;background:#292929;pointer-events:none;z-index:0;"></div>');
+        parentCard.parentNode.insertBefore(repliesContainer, parentCard.nextSibling);
+    } else if (repliesContainer.parentElement === parentCard) {
+        parentCard.parentNode.insertBefore(repliesContainer, parentCard.nextSibling);
     }
 
-    // If an older DOM path created this container inside the card,
-    // move only the container itself out beside the card.
-    // This prevents any horizontal reply indentation.
-    if (repliesContainer.parentElement === parentCard) {
-        parentCard.parentNode.insertBefore(
-            repliesContainer,
-            parentCard.nextSibling
-        );
-    }
-
-// =====================================================
-    // GET REPLY COUNT
-// =====================================================
-
-    const {
-        count,
-        error
-    } = await supabase
-        .from("comments")
-        .select("id", {
-            count: "exact",
-            head: true
-        })
-        .eq(
-            "parent_id",
-            exactParentId
-        )
-        .eq(
-            "hidden",
-            false
-        );
-
-// =====================================================
-    // HANDLE QUERY ERROR
-// =====================================================
-
-    if (error) {
-
-        console.error(
-            "❌ loadNestedReplyButton error:",
-            error
-        );
-
-        return;
-    }
-
-    const replyCount =
-        Number(count || 0);
-
-    console.log(
-        "🔘 REPLY COUNT:",
-        exactParentId,
-        replyCount
-    );
-
-// =====================================================
-    // FIND EXISTING BUTTON
-// =====================================================
-
-    let button =
-        document.getElementById(
-            "threadBtn-" + exactParentId
-        );
-
-// =====================================================
-    // NO REPLIES
-// =====================================================
-
-    if (replyCount === 0) {
-
-        if (button) {
-
-            button.style.display =
-                "none";
-
-        }
-
-        return;
-    }
-
-// =====================================================
-    // CREATE BUTTON IF MISSING
-// =====================================================
-
+    let button = document.getElementById("threadBtn-" + id);
     if (!button) {
+        button = document.createElement("button");
+        button.id = "threadBtn-" + id;
+        button.type = "button";
+        button.className = "comment-replies-toggle";
+        button.onclick = async function(event) {
+            event.preventDefault();
+            event.stopPropagation();
+            await window.toggleReplies(id);
+        };
+        parentCard.parentNode.insertBefore(button, repliesContainer);
+    } else if (button.parentElement === parentCard || !button.parentElement) {
+        parentCard.parentNode.insertBefore(button, repliesContainer);
+    }
+    button.classList.add("comment-replies-toggle");
+    button.setAttribute("aria-controls", "replies-" + id);
+    button.style.cssText = "display:none;appearance:none;border:0;outline:0;background:transparent;box-shadow:none;border-radius:0;color:#9b9b9b;font-size:12px;font-weight:600;line-height:1.35;padding:3px 0;margin:2px 0 4px;cursor:pointer;text-align:left;";
 
-        button =
-            document.createElement("button");
+    const { count, error } = await supabase.from("comments")
+        .select("id", { count: "exact", head: true })
+        .eq("parent_id", id)
+        .eq("hidden", false);
 
-        button.id =
-            "threadBtn-" + exactParentId;
-
-        button.type =
-            "button";
-
-button.style.cssText = `
-    display:block;
-    border:0;
-    background:none;
-    color:#8e8e8e;
-    font-size:12px;
-    padding:5px 0;
-    margin-left:0;
-    margin-top:2px;
-    margin-bottom:3px;
-    cursor:pointer;
-    text-align:left;
-`;
-
-        button.onclick =
-            async function(event) {
-
-                event.preventDefault();
-                event.stopPropagation();
-
-                if (
-                    typeof window.toggleReplies !==
-                    "function"
-                ) {
-
-                    console.error(
-                        "❌ toggleReplies() is unavailable"
-                    );
-
-                    return;
-                }
-
-                await window.toggleReplies(
-                    exactParentId
-                );
-
-            };
-
-
-        /*
-         * IMPORTANT:
-         *
-         * Put the button completely AFTER
-         * the comment card.
-         */
-
-        parentCard.parentNode.insertBefore(
-            button,
-            repliesContainer
-        );
-
+    // Ignore out-of-order responses; the newest request owns the label/count.
+    if (window.replyCountRequestIds[id] !== requestId) return;
+    if (error) {
+        console.error("Reply count refresh failed:", id, error);
+        return;
     }
 
-
-    // =====================================================
-    // IF BUTTON EXISTS BUT IS INSIDE CARD,
-    // MOVE IT OUTSIDE
-    // =====================================================
-
-    if (
-        button.parentElement === parentCard ||
-        !button.parentElement
-    ) {
-
-        parentCard.parentNode.insertBefore(
-            button,
-            repliesContainer
-        );
-
+    const total = Math.max(0, Number(count) || 0);
+    window.expandedReplies = window.expandedReplies || new Set();
+    const isOpen = window.expandedReplies.has(id);
+    repliesContainer.style.display = isOpen ? "block" : "none";
+    button.setAttribute("aria-expanded", String(isOpen));
+    if (total === 0) {
+        button.style.display = "none";
+        button.textContent = "View replies";
+        if (isOpen) window.expandedReplies.delete(id);
+        repliesContainer.style.display = "none";
+        return;
     }
-
-
-    // =====================================================
-    // CHECK CURRENT OPEN STATE
-    // =====================================================
-
-    window.expandedReplies =
-        window.expandedReplies ||
-        new Set();
-
-    const isOpen =
-        window.expandedReplies.has(
-            exactParentId
-        );
-
-
-    // =====================================================
-    // KEEP REPLIES CONTAINER IN SYNC
-    // =====================================================
-
-    repliesContainer.style.display =
-        isOpen
-            ? "block"
-            : "none";
-
-
-    // =====================================================
-    // UPDATE BUTTON
-    // =====================================================
-
-    button.style.display =
-        "block";
-
-    button.textContent =
-        isOpen
-            ? "Hide replies"
-            : `View ${replyCount} ${
-                replyCount === 1
-                    ? "reply"
-                    : "replies"
-            }`;
-
-
-    console.log(
-        "✅ OUTSIDE THREAD BUTTON READY:",
-        {
-            parentId:
-                exactParentId,
-
-            count:
-                replyCount,
-
-            open:
-                isOpen
-        }
-    );
-
+    button.style.display = "block";
+    button.textContent = isOpen ? "Hide replies" : `View ${total} ${total === 1 ? "reply" : "replies"}`;
 };
 
-async function insertComment(
-    commentId,
-    expectedPostId = window.currentPostId,
-    expectedSession = window.commentsSessionId
-) {
-
-    const targetPostId = String(expectedPostId ?? "");
-    const isCurrentInsert = () => {
-        const screen = document.getElementById("commentsScreen");
-        return expectedSession === window.commentsSessionId &&
-            targetPostId !== "" &&
-            String(window.currentPostId || "") === targetPostId &&
-            !!screen &&
-            screen.style.display !== "none" &&
-            screen.style.visibility !== "hidden" &&
-            screen.style.pointerEvents !== "none";
-    };
-
-    if (!isCurrentInsert()) return;
-
-    const {
-        data: { session }
-    } = await supabase.auth.getSession();
-
-    const myId =
-        session?.user?.id || null;
-
-    const {
-        data: comment,
-        error
-    } = await supabase
-        .from("comments")
-        .select(`
-            *,
-            comment_user:profiles!comments_user_id_fkey(
-                id,
-                name,
-                avatar_url,
-                verified
-            ),
-            reply_to_user:profiles!comments_reply_to_user_id_fkey(
-                id,
-                name
-            ),
-            comment_likes(
-                user_id
-            ),
-            comment_reactions(
-                user_id,
-                emoji
-            ),
-            comment_reads(
-                user_id
-            )
-        `)
-        .eq("id", commentId)
-        .eq("post_id", targetPostId)
-        .maybeSingle();
-
-    if (!isCurrentInsert() || error || !comment) {
-        return;
-    }
-
-
-    // =====================================================
-    // ALREADY RENDERED
-    // =====================================================
-
-    if (
-        document.getElementById(
-            `comment-${comment.id}`
-        )
-    ) {
-        return;
-    }
-
-
-    // =====================================================
-    // TOP LEVEL COMMENT
-    // =====================================================
-
-    if (!comment.parent_id) {
-
-        const container =
-            document.getElementById(
-                "panelComments"
-            );
-
-        if (!container) return;
-
-        container.insertAdjacentHTML(
-            "afterbegin",
-            renderComment(
-                comment,
-                myId
-            )
-        );
-
-        await loadNestedReplyButton(
-            comment.id
-        );
-
-        return;
-    }
-
-
-    // =====================================================
-    // REPLY
-    // =====================================================
-
-    let parentReplies =
-        document.getElementById(
-            `replies-${comment.parent_id}`
-        );
-
-
-    // =====================================================
-    // PARENT CARD
-    // =====================================================
-
-    let parentCard =
-        document.getElementById(
-            `comment-${comment.parent_id}`
-        );
-
-
-    /*
-     * If parent is not loaded, do NOT simply discard
-     * the realtime reply.
-     *
-     * Load the parent through ensureCommentInDOM().
-     */
-
-    if (!parentCard) {
-        
-        parentCard =
-            await window.ensureCommentInDOM(
-                comment.parent_id
-            );
-
-    }
-
-
-    if (!parentCard || !isCurrentInsert()) {
-        return;
-    }
-
-
-    // =====================================================
-    // CREATE REPLIES CONTAINER
-    // =====================================================
-
-    if (!parentReplies) {
-
-        parentReplies =
-            document.createElement(
-                "div"
-            );
-
-        parentReplies.id =
-            `replies-${comment.parent_id}`;
-
-        parentReplies.className =
-            "nestedReplies";
-
-        parentReplies.style.cssText = `
-            display:block;
-            position:relative;
-            width:100%;
-            max-width:100%;
-            margin:3px 0;
-            padding:0;
-            box-sizing:border-box;
-        `;
-
-        parentReplies.insertAdjacentHTML(
-            "afterbegin",
-            `<div class="nestedReplyConnector" aria-hidden="true" style="position:absolute;left:31px;top:0;bottom:0;width:2px;background:#292929;pointer-events:none;z-index:0;"></div>`
-        );
-
-        parentCard.parentNode.insertBefore(
-            parentReplies,
-            parentCard.nextSibling
-        );
-
-    }
-
-
-    // Ensure an existing reply container also has the connector line.
-    if (parentReplies && !parentReplies.querySelector(".nestedReplyConnector")) {
-        parentReplies.style.position = "relative";
-        parentReplies.insertAdjacentHTML(
-            "afterbegin",
-            `<div class="nestedReplyConnector" aria-hidden="true" style="position:absolute;left:31px;top:0;bottom:0;width:2px;background:#292929;pointer-events:none;z-index:0;"></div>`
-        );
-    }
-
-    // =====================================================
-    // INSERT REPLY
-    // =====================================================
-
-    if (
-        !document.getElementById(
-            `comment-${comment.id}`
-        )
-    ) {
-
-        parentReplies.insertAdjacentHTML(
-            "beforeend",
-            renderReply(comment)
-        );
-
-    }
-
-
-    parentReplies.style.display =
-        "block";
-
-
-    // =====================================================
-    // EXPANDED STATE
-    // =====================================================
-
-    window.expandedReplies =
-        window.expandedReplies ||
-        new Set();
-
-    window.expandedReplies.add(
-        comment.parent_id
-    );
-
-
-    // =====================================================
-    // UPDATE THREAD BUTTON
-    // =====================================================
-
-    const threadButton =
-        document.getElementById(
-            `threadBtn-${comment.parent_id}`
-        );
-
-    if (threadButton) {
-
-        threadButton.style.display =
-            "block";
-
-        threadButton.textContent =
-            "Hide replies";
-
-    }
-
-
-    // =====================================================
-    // MARK READ
-    // =====================================================
-
-    if (
-        myId &&
-        !comment.comment_reads?.some(
-            read =>
-                read.user_id === myId
-        )
-    ) {
-
-        await supabase
-            .from("comment_reads")
-            .upsert(
-                {
-                    comment_id:
-                        comment.id,
-
-                    user_id:
-                        myId
-                },
-                {
-                    onConflict:
-                        "comment_id,user_id"
-                }
-            );
-
-    }
-
-
-    // =====================================================
-    // UPDATE REPLY BUTTON
-    // =====================================================
-
-    await loadNestedReplyButton(
-        comment.parent_id
-    );
-
-}
+window.loadNestedReplyButton = async function(parentId) {
+    return window.refreshReplyThreadControl(parentId);
+};
 
 // =====================================================
 // UPDATE REPLY COUNT
@@ -20420,108 +19820,7 @@ async function insertComment(
 // =====================================================
 
 window.updateReplyCount = async function(parentId) {
-
-    if (!parentId) return;
-
-    const {
-        count,
-        error
-    } = await supabase
-        .from("comments")
-        .select("id", {
-            count: "exact",
-            head: true
-        })
-        .eq("parent_id", parentId)
-        .eq("hidden", false);
-
-    if (error) {
-
-        console.error(
-            "updateReplyCount error:",
-            error
-        );
-
-        return;
-    }
-
-    const replyCount =
-        Number(count) || 0;
-
-    const button =
-        document.getElementById(
-            "threadBtn-" + parentId
-        );
-
-
-    // ==========================================
-    // NO REPLIES
-    // ==========================================
-
-    if (replyCount === 0) {
-
-        if (button) {
-
-            button.style.display =
-                "none";
-
-            button.textContent =
-                "View replies";
-        }
-
-        /*
-         * IMPORTANT:
-         *
-         * DO NOT DO THIS:
-         *
-         * replies.innerHTML = "";
-         *
-         * The realtime DELETE handler already
-         * removes the deleted reply.
-         *
-         * Clearing the container can wipe the
-         * entire visible reply tree.
-         */
-
-        if (
-            window.expandedReplies instanceof Set
-        ) {
-
-            window.expandedReplies.delete(
-                parentId
-            );
-
-        }
-
-        return;
-    }
-
-
-    // ==========================================
-    // REPLIES STILL EXIST
-    // ==========================================
-
-    if (!button) {
-        return;
-    }
-
-    button.style.display =
-        "block";
-
-
-    const isOpen =
-        window.expandedReplies instanceof Set &&
-        window.expandedReplies.has(parentId);
-
-
-    button.textContent =
-        isOpen
-            ? "Hide replies"
-            : `View ${replyCount} ${
-                replyCount === 1
-                    ? "reply"
-                    : "replies"
-            }`;
+    return window.refreshReplyThreadControl(parentId);
 };
 
 function flashComment(commentId) {
@@ -20625,250 +19924,47 @@ async function translateText(text, source, target) {
 }
 
 window.toggleReplies = async function(parentId) {
+    if (parentId === null || parentId === undefined || parentId === "") return;
+    const id = String(parentId);
+    window.expandedReplies = window.expandedReplies || new Set();
+    window.replyPages = window.replyPages || {};
 
-    if (!parentId) {
-        return;
-    }
-
-    const exactParentId =
-        String(parentId);
-
-    console.log(
-        "🔄 TOGGLE REPLIES:",
-        exactParentId
-    );
-
-    // =====================================================
-    // INITIALIZE STATE
-    // =====================================================
-
-    window.expandedReplies =
-        window.expandedReplies ||
-        new Set();
-
-    window.replyPages =
-        window.replyPages ||
-        {};
-
-    window.loadingReplyParents =
-        window.loadingReplyParents ||
-        new Set();
-
-    // =====================================================
-    // FIND ELEMENTS
-    // =====================================================
-
-    const container =
-        document.getElementById(
-            "replies-" + exactParentId
-        );
-
-    const button =
-        document.getElementById(
-            "threadBtn-" + exactParentId
-        );
-
+    const container = document.getElementById("replies-" + id);
+    const button = document.getElementById("threadBtn-" + id);
     if (!container) {
-
-        console.error(
-            "❌ Replies container not found:",
-            exactParentId
-        );
-
+        console.warn("Replies container missing:", id);
         return;
     }
 
-    // =====================================================
-    // CURRENT STATE
-    // =====================================================
+    // Flip the state synchronously so rapid taps cannot queue stale open/close work.
+    const willOpen = !window.expandedReplies.has(id);
+    if (willOpen) window.expandedReplies.add(id);
+    else window.expandedReplies.delete(id);
 
-    const isOpen =
-        window.expandedReplies.has(
-            exactParentId
-        );
-
-    // =====================================================
-    // CLOSE
-    // =====================================================
-
-    if (isOpen) {
-
-        console.log(
-            "🔽 CLOSING:",
-            exactParentId
-        );
-
-        window.expandedReplies.delete(
-            exactParentId
-        );
-
-        container.style.display =
-            "none";
-
-        if (button) {
-
-            try {
-
-                const {
-                    count,
-                    error
-                } = await supabase
-                    .from("comments")
-                    .select("id", {
-                        count: "exact",
-                        head: true
-                    })
-                    .eq(
-                        "parent_id",
-                        exactParentId
-                    )
-                    .eq(
-                        "hidden",
-                        false
-                    );
-
-                if (!error) {
-
-                    const replyCount =
-                        Number(count || 0);
-
-                    if (replyCount === 0) {
-
-                        button.style.display =
-                            "none";
-
-                    } else {
-
-                        button.style.display =
-                            "block";
-
-                        button.textContent =
-                            `View ${replyCount} ${
-                                replyCount === 1
-                                    ? "reply"
-                                    : "replies"
-                            }`;
-
-                    }
-
-                }
-
-            }
-
-            catch (error) {
-
-                console.error(
-                    "❌ Reply count failed:",
-                    error
-                );
-
-            }
-
-        }
-
-        return;
-    }
-
-    // =====================================================
-    // OPEN
-    // =====================================================
-
-    console.log(
-        "🔼 OPENING:",
-        exactParentId
-    );
-
-    window.expandedReplies.add(
-        exactParentId
-    );
-    
-    container.style.width = "100%";
-    container.style.maxWidth = "100%";
-    container.style.marginLeft = "0";
-    container.style.boxSizing = "border-box";
-    container.style.display =
-        "block";
-
+    container.style.display = willOpen ? "block" : "none";
     if (button) {
+        button.setAttribute("aria-expanded", String(willOpen));
+        button.textContent = willOpen ? "Hide replies" : button.textContent;
+    }
+    const moreButton = document.getElementById("moreReplies-" + id);
+    if (moreButton) moreButton.style.display = willOpen ? "block" : "none";
 
-        button.style.display =
-            "block";
-
-        button.textContent =
-            "Hide replies";
-
+    if (!willOpen) {
+        await window.refreshReplyThreadControl(id);
+        return;
     }
 
-    // =====================================================
-    // INITIALIZE PAGE
-    // =====================================================
-
-    if (
-        typeof window.replyPages[
-            exactParentId
-        ] === "undefined"
-    ) {
-
-        window.replyPages[
-            exactParentId
-        ] = 0;
-
+    if (typeof window.replyPages[id] === "undefined") window.replyPages[id] = 0;
+    const hasRenderedReplies = !!container.querySelector('[id^="comment-"]');
+    if (!hasRenderedReplies && typeof window.loadReplies === "function") {
+        await window.loadReplies(id);
     }
 
-    // =====================================================
-    // ONLY LOAD IF EMPTY
-    // =====================================================
-
-    const existingReply =
-        container.querySelector(
-            '[id^="comment-"]'
-        );
-
-    if (!existingReply) {
-
-        if (
-            typeof window.loadReplies !==
-            "function"
-        ) {
-
-            console.error(
-                "❌ loadReplies unavailable"
-            );
-
-            return;
-        }
-
-        await window.loadReplies(
-            exactParentId
-        );
-
-    }
-
-    // =====================================================
-    // FINAL STATE
-    // =====================================================
-
-    if (
-        window.expandedReplies.has(
-            exactParentId
-        )
-    ) {
-
-        container.style.display =
-            "block";
-
-        if (button) {
-
-            button.style.display =
-                "block";
-
-            button.textContent =
-                "Hide replies";
-
-        }
-
-    }
-
+    // Re-read current state after async loading; do not override a later user tap.
+    const stillOpen = window.expandedReplies.has(id);
+    container.style.display = stillOpen ? "block" : "none";
+    if (button) button.setAttribute("aria-expanded", String(stillOpen));
+    await window.refreshReplyThreadControl(id);
 };
 
 window.replyToComment = function(commentId, name, userId) {
@@ -66425,7 +65521,40 @@ https://instagram.com/yourname"></textarea>
   }
   const avatarHtml=avatar?'<a href="'+portfolioEscape(profileHref)+'"><img src="'+portfolioEscape(avatar)+'" alt="Open creator profile" style="width:88px;height:88px;border-radius:50%;object-fit:cover;margin-bottom:12px"></a>':'';
   const verified=profile.verified===true?'<span class="verified">✓ Verified</span>':'';
-  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style></head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
+  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style>
+<style id="socialapp-comment-card-stable-sizing-v23">
+/* Keep comment/reply cards from changing width during async thread updates. */
+#commentsScreen #panelComments .commentItem,
+#commentsScreen #panelComments .commentCard,
+#commentsScreen #panelComments .replyCard {
+  box-sizing: border-box !important;
+  min-width: 0 !important;
+  flex-shrink: 0 !important;
+  align-self: stretch !important;
+  transition: none !important;
+  animation: none !important;
+}
+#commentsScreen #panelComments > .commentItem,
+#commentsScreen #panelComments > .commentCard {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+/* Keep the conversation-tree indent, but calculate its width consistently. */
+#commentsScreen #panelComments .nestedReplies > .replyCard {
+  width: calc(100% - 27px) !important;
+  max-width: calc(100% - 27px) !important;
+  min-width: 0 !important;
+  flex: 0 0 calc(100% - 27px) !important;
+}
+#commentsScreen #panelComments .nestedReplies {
+  min-width: 0 !important;
+  overflow-anchor: none !important;
+}
+#commentsScreen #panelComments {
+  overflow-anchor: none !important;
+}
+</style>
+</head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
   const blob=new Blob([html],{type:'text/html;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='SocialApp-Creator-Portfolio.html';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2500);
   message('saPortfolioMessage','Portfolio exported. Images and smaller videos are embedded in the file; very large videos use a secure link that expires after 7 days.');
  }
@@ -67361,3 +66490,55 @@ body.light #profileScrollContainer.profile-theme-surface #profilePosts .post-car
 </style>
 </body>
 </html>
+
+<style id="socialapp-facebook-reddit-comment-tree-v18">
+/* Replies form a compact conversation tree beneath their parent comment. */
+#commentsScreen .nestedReplies {
+  position: relative !important;
+  margin: 2px 0 8px !important;
+  padding: 5px 0 2px !important;
+  overflow: visible !important;
+}
+#commentsScreen .nestedReplies > .nestedReplyConnector {
+  left: 13px !important;
+  width: 2px !important;
+  background: rgba(150,150,150,.34) !important;
+  border-radius: 2px !important;
+}
+#commentsScreen .nestedReplies > .replyCard {
+  position: relative !important;
+  margin: 4px 0 4px 27px !important;
+  width: calc(100% - 27px) !important;
+  max-width: calc(100% - 27px) !important;
+  padding: 9px 10px 9px 12px !important;
+  border-radius: 12px !important;
+  background: rgba(128,128,128,.055) !important;
+  box-sizing: border-box !important;
+}
+#commentsScreen .nestedReplies > .replyCard::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 22px;
+  width: 14px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(150,150,150,.38);
+  pointer-events: none;
+}
+#commentsScreen .nestedReplies .nestedReplies {
+  margin-left: 0 !important;
+}
+#commentsScreen .nestedReplies .comment-replies-toggle {
+  margin-left: 2px !important;
+  min-height: 26px !important;
+  font-size: 12px !important;
+}
+body:not(.dark) #commentsScreen .nestedReplies > .replyCard {
+  background: rgba(0,0,0,.035) !important;
+}
+body:not(.dark) #commentsScreen .nestedReplies > .nestedReplyConnector,
+body:not(.dark) #commentsScreen .nestedReplies > .replyCard::before {
+  background: rgba(70,70,70,.32) !important;
+}
+</style>
