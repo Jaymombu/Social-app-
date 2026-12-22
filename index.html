@@ -60901,13 +60901,56 @@ if (requestedUserId) {
 // =====================================================
 
 // =====================================================
-// ANDROID BACK FALLBACK — USE THE SAME REAL HISTORY CONTROLLER
+// ANDROID BACK HISTORY WARM-UP
 // =====================================================
-// Android WebView can occasionally report no native Back entry even while
-// SocialApp's in-memory navigation mirror still contains a valid parent
-// screen. Recreate one genuine History API transition in that rare case,
-// then let the single popstate controller below perform all screen cleanup
-// and restoration. Never dispatch a synthetic PopStateEvent.
+// Prepare a genuine parent -> current browser-history pair when the app
+// returns to the foreground. The visible screen is not changed. Android Back
+// can then traverse the already-prepared entry instead of constructing it
+// after the user has pressed Back.
+window.__socialAppAndroidBackPreparedFor = null;
+window.prepareAndroidBackNavigation = function () {
+    try {
+        const nav = window.appNavigation;
+        if (!nav || nav.restoring || !nav.current?.screen) return "BUSY";
+
+        const previous = Array.isArray(nav.stack) && nav.stack.length
+            ? nav.stack[nav.stack.length - 1]
+            : null;
+        if (!previous?.screen) {
+            window.__socialAppAndroidBackPreparedFor = null;
+            return "NO_PREVIOUS";
+        }
+
+        const current = nav.current;
+        const key = `${current.screen}|${current.timestamp || 0}|${previous.screen}|${previous.timestamp || 0}`;
+        if (window.__socialAppAndroidBackPreparedFor === key) return "READY";
+
+        const epoch = window.__socialAppHistoryEpoch;
+        const previousState = {
+            appScreen: previous.screen,
+            data: { ...(previous.data || {}) },
+            scrollY: Number(previous.scrollY) || 0,
+            __socialAppHistoryEpoch: epoch,
+            __socialAppAndroidBackWarmup: true
+        };
+        const currentState = {
+            appScreen: current.screen,
+            data: { ...(current.data || {}) },
+            scrollY: Number(current.scrollY) || 0,
+            __socialAppHistoryEpoch: epoch,
+            __socialAppAndroidBackWarmup: true
+        };
+
+        history.replaceState(previousState, "", location.pathname + location.search + "#" + previous.screen);
+        history.pushState(currentState, "", location.pathname + location.search + "#" + current.screen);
+        window.__socialAppAndroidBackPreparedFor = key;
+        return "READY";
+    } catch (error) {
+        console.warn("Android Back history warm-up failed:", error);
+        return "ERROR: " + String(error);
+    }
+};
+
 window.handleAndroidBack = function () {
     try {
         const nav = window.appNavigation;
@@ -60916,31 +60959,21 @@ window.handleAndroidBack = function () {
         const previous = Array.isArray(nav.stack) && nav.stack.length
             ? nav.stack[nav.stack.length - 1]
             : null;
-        if (!previous?.screen) return "NO_PREVIOUS";
+        if (!previous?.screen || !nav.current?.screen) return "NO_PREVIOUS";
 
         const current = nav.current;
-        if (!current?.screen) return "NO_PREVIOUS";
+        const key = `${current.screen}|${current.timestamp || 0}|${previous.screen}|${previous.timestamp || 0}`;
+        if (window.__socialAppAndroidBackPreparedFor === key &&
+            history.state?.__socialAppAndroidBackWarmup === true) {
+            window.__socialAppAndroidBackPreparedFor = null;
+            history.back();
+            return "TRAVERSING";
+        }
 
-        const epoch = window.__socialAppHistoryEpoch;
-        const previousState = {
-            appScreen: previous.screen,
-            data: { ...(previous.data || {}) },
-            scrollY: Number(previous.scrollY) || 0,
-            __socialAppHistoryEpoch: epoch
-        };
-        const currentState = {
-            appScreen: current.screen,
-            data: { ...(current.data || {}) },
-            scrollY: Number(current.scrollY) || 0,
-            __socialAppHistoryEpoch: epoch
-        };
-
-        // Replace the lone current entry with its valid parent, append the
-        // current screen as the forward entry, then perform a real traversal.
-        // The normal popstate controller receives the parent state and keeps
-        // all existing overlay, story, chat, scroll and cleanup logic intact.
-        history.replaceState(previousState, "", location.pathname + location.search + "#" + previous.screen);
-        history.pushState(currentState, "", location.pathname + location.search + "#" + current.screen);
+        // Fallback for a Back press before foreground warm-up has completed.
+        const result = window.prepareAndroidBackNavigation();
+        if (result !== "READY") return result;
+        window.__socialAppAndroidBackPreparedFor = null;
         history.back();
         return "TRAVERSING";
     } catch (error) {
@@ -60956,6 +60989,10 @@ window.handleAndroidBack = function () {
 window.addEventListener(
     "popstate",
     async function (event) {
+
+        // A traversal consumes the prepared foreground Back entry. The next
+        // foreground transition may prepare a fresh pair for the new screen.
+        window.__socialAppAndroidBackPreparedFor = null;
 
         // Notification controls are an overlay above the current SocialApp
         // screen. Consume this Back event here so the main screen-restoration
