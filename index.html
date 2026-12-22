@@ -60908,6 +60908,7 @@ if (requestedUserId) {
 // can then traverse the already-prepared entry instead of constructing it
 // after the user has pressed Back.
 window.__socialAppAndroidBackPreparedFor = null;
+window.__socialAppNavigationRestoreStartedAt = 0;
 
 // Let the Android host know when the complete asynchronous popstate restore
 // has finished. This prevents a second hardware Back press from racing the
@@ -60926,7 +60927,24 @@ window.__notifyAndroidBackNavigationComplete = function () {
 window.prepareAndroidBackNavigation = function () {
     try {
         const nav = window.appNavigation;
-        if (!nav || nav.restoring || !nav.current?.screen) return "BUSY";
+        if (!nav || !nav.current?.screen) return "BUSY";
+
+        // A popstate restore records its start time. If that same live
+        // document was suspended/resumed and the restore never completed,
+        // release only that demonstrably stale lock. Never clear an
+        // untracked lock owned by another screen workflow.
+        if (nav.restoring === true) {
+            const restoreStartedAt = Number(
+                window.__socialAppNavigationRestoreStartedAt || 0
+            );
+            if (restoreStartedAt && Date.now() - restoreStartedAt > 20000) {
+                console.warn("Releasing stale Android navigation restore lock.");
+                nav.restoring = false;
+                window.__socialAppNavigationRestoreStartedAt = 0;
+            } else {
+                return "BUSY";
+            }
+        }
 
         const previous = Array.isArray(nav.stack) && nav.stack.length
             ? nav.stack[nav.stack.length - 1]
@@ -60969,7 +60987,13 @@ window.prepareAndroidBackNavigation = function () {
 window.handleAndroidBack = function () {
     try {
         const nav = window.appNavigation;
-        if (!nav || nav.restoring) return "BUSY";
+        if (!nav) return "BUSY";
+        if (nav.restoring === true) {
+            // Let the preparation helper distinguish an active restore from
+            // a stale popstate lock left behind by a suspended live document.
+            const recovery = window.prepareAndroidBackNavigation();
+            if (recovery !== "READY") return recovery;
+        }
 
         const previous = Array.isArray(nav.stack) && nav.stack.length
             ? nav.stack[nav.stack.length - 1]
@@ -61084,9 +61108,8 @@ window.addEventListener(
         }
 
 
-        window.appNavigation.restoring =
-            true;
-
+        window.appNavigation.restoring = true;
+        window.__socialAppNavigationRestoreStartedAt = Date.now();
 
         try {
 
@@ -61828,6 +61851,7 @@ window.addEventListener(
         } finally {
 
             window.appNavigation.restoring = false;
+            window.__socialAppNavigationRestoreStartedAt = 0;
             window.__notifyAndroidBackNavigationComplete?.();
         }
     }
