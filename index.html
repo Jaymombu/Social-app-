@@ -65624,40 +65624,7 @@ https://instagram.com/yourname"></textarea>
   }
   const avatarHtml=avatar?'<a href="'+portfolioEscape(profileHref)+'"><img src="'+portfolioEscape(avatar)+'" alt="Open creator profile" style="width:88px;height:88px;border-radius:50%;object-fit:cover;margin-bottom:12px"></a>':'';
   const verified=profile.verified===true?'<span class="verified">✓ Verified</span>':'';
-  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style>
-<style id="socialapp-comment-card-stable-sizing-v23">
-/* Keep comment/reply cards from changing width during async thread updates. */
-#commentsScreen #panelComments .commentItem,
-#commentsScreen #panelComments .commentCard,
-#commentsScreen #panelComments .replyCard {
-  box-sizing: border-box !important;
-  min-width: 0 !important;
-  flex-shrink: 0 !important;
-  align-self: stretch !important;
-  transition: none !important;
-  animation: none !important;
-}
-#commentsScreen #panelComments > .commentItem,
-#commentsScreen #panelComments > .commentCard {
-  width: 100% !important;
-  max-width: 100% !important;
-}
-/* Keep the conversation-tree indent, but calculate its width consistently. */
-#commentsScreen #panelComments .nestedReplies > .replyCard {
-  width: calc(100% - 27px) !important;
-  max-width: calc(100% - 27px) !important;
-  min-width: 0 !important;
-  flex: 0 0 calc(100% - 27px) !important;
-}
-#commentsScreen #panelComments .nestedReplies {
-  min-width: 0 !important;
-  overflow-anchor: none !important;
-}
-#commentsScreen #panelComments {
-  overflow-anchor: none !important;
-}
-</style>
-</head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
+  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style></head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
   const blob=new Blob([html],{type:'text/html;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='SocialApp-Creator-Portfolio.html';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2500);
   message('saPortfolioMessage','Portfolio exported. Images and smaller videos are embedded in the file; very large videos use a secure link that expires after 7 days.');
  }
