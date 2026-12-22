@@ -60908,6 +60908,21 @@ if (requestedUserId) {
 // can then traverse the already-prepared entry instead of constructing it
 // after the user has pressed Back.
 window.__socialAppAndroidBackPreparedFor = null;
+
+// Let the Android host know when the complete asynchronous popstate restore
+// has finished. This prevents a second hardware Back press from racing the
+// first screen restoration.
+window.__notifyAndroidBackNavigationComplete = function () {
+    try {
+        if (window.AndroidSecure &&
+            typeof window.AndroidSecure.onBackNavigationComplete === "function") {
+            window.AndroidSecure.onBackNavigationComplete();
+        }
+    } catch (error) {
+        console.warn("Android Back completion notification failed:", error);
+    }
+};
+
 window.prepareAndroidBackNavigation = function () {
     try {
         const nav = window.appNavigation;
@@ -61001,6 +61016,7 @@ window.addEventListener(
             const notificationPanel = document.getElementById('saNotificationPreferencesScreen');
             if (notificationPanel?.__saCloseNow) notificationPanel.__saCloseNow();
             else window.__saNotificationPreferencesOpen = false;
+            window.__notifyAndroidBackNavigationComplete?.();
             return;
         }
 
@@ -61023,6 +61039,7 @@ window.addEventListener(
             if (window.currentUser && typeof window.goHome === "function") {
                 try { await window.goHome(false); } catch (homeRestoreError) { console.warn("Stale-history Home recovery:", homeRestoreError); }
             }
+            window.__notifyAndroidBackNavigationComplete?.();
             return;
         }
 
@@ -61810,8 +61827,8 @@ window.addEventListener(
 
         } finally {
 
-            window.appNavigation.restoring =
-                false;
+            window.appNavigation.restoring = false;
+            window.__notifyAndroidBackNavigationComplete?.();
         }
     }
 );
