@@ -7662,7 +7662,9 @@ window.__socialAppRequireMfa = async function() {
         event.preventDefault?.();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        cancelMfaAndReturnToLogin();
+        Promise.resolve(cancelMfaAndReturnToLogin()).finally(() => {
+          window.__notifyAndroidBackNavigationComplete?.();
+        });
       };
       const onMfaKeydown = (event) => {
         const activeTag = document.activeElement?.tagName;
@@ -40165,7 +40167,9 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
       if (screen.style.display === "none") return;
       event?.stopImmediatePropagation?.();
       event?.stopPropagation?.();
-      back();
+      Promise.resolve(back()).finally(() => {
+        window.__notifyAndroidBackNavigationComplete?.();
+      });
     };
     window.addEventListener("popstate", screen.__securityPopstateHandler, true);
     // Keyboard equivalents: Escape, Alt+Left, BrowserBack/GoBack, and Backspace
