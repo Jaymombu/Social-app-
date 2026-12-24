@@ -125,30 +125,40 @@
 </style>
 <script id="socialAppFreshDocumentPolicy">
 (function () {
-  // A new document is not the same thing as a surviving page. Browsers do
-  // not reliably fire pagehide/beforeunload when Android discards a tab, and
-  // navigation timing may still say "back_forward". Therefore never replay
-  // persisted in-app navigation into a newly-created document.
-  // A genuine BFCache return does not execute this head script again: its
-  // original DOM and JavaScript heap survive, so its exact screen is kept.
+  // A surviving WebView keeps its live DOM/JavaScript heap. If Android has
+  // recreated the document, recover the last authenticated navigation
+  // snapshot after Supabase authentication and the normal app shell are ready.
   try {
-    window.__socialAppForceFreshStart = true;
-    window.__socialAppSavedNavigation = null;
+    window.__socialAppForceFreshStart = false;
     window.__socialAppDocumentWasReconstructed = true;
+    window.__socialAppSavedNavigation = null;
 
-    // Remove every persisted secondary-screen snapshot. Keep authentication,
-    // user data, preferences, and any portfolio deep-link query parameters.
+    let saved = null;
     try {
-      sessionStorage.removeItem("appNavigationState");
-      sessionStorage.removeItem("socialAppPreviousDocumentEnded");
-      localStorage.removeItem("socialAppLastScreenState");
-      localStorage.removeItem("socialAppNavigationState");
-      sessionStorage.removeItem("socialAppPreviousDocumentEnded");
-    } catch (storageError) {}
+      saved = JSON.parse(
+        sessionStorage.getItem("socialAppNavigationSnapshot") ||
+        localStorage.getItem("socialAppNavigationSnapshot") || "null"
+      );
+    } catch (storageError) { saved = null; }
 
-    // Establish Home as the only browser-history root for this new document.
-    // Preserve query parameters because portfolio links use them to open a
-    // specific creator/post after the normal app shell has started.
+    const validScreen = value => value && typeof value === "object" &&
+      typeof value.screen === "string" && value.screen.length > 0 &&
+      value.screen.length < 100;
+    if (saved && saved.version === 2 && typeof saved.userId === "string" &&
+        saved.userId && validScreen(saved.current) && Array.isArray(saved.stack) &&
+        Date.now() - Number(saved.savedAt || 0) < 24 * 60 * 60 * 1000) {
+      window.__socialAppSavedNavigation = saved;
+      document.documentElement.classList.add("socialapp-restoring");
+    } else {
+      try {
+        sessionStorage.removeItem("socialAppNavigationSnapshot");
+        localStorage.removeItem("socialAppNavigationSnapshot");
+      } catch (storageError) {}
+    }
+
+    // A reconstructed document starts with one clean browser-history entry.
+    // The Android Back warm-up will rebuild the parent/current pair from the
+    // restored in-app stack once the screen has been mounted.
     try {
       history.replaceState(
         { appScreen: "app", data: {}, scrollY: 0, __socialAppFreshRoot: true },
@@ -156,13 +166,9 @@
         location.pathname + location.search + "#app"
       );
     } catch (historyError) {}
-
-    // Hide first paint until the normal Home shell is ready; do not restore
-    // any previous Profile/Chat/Notifications/overlay screen.
-    document.documentElement.classList.add("socialapp-restoring");
   } catch (error) {
-    // Fail open to the ordinary app startup rather than leaving a blank page.
-    window.__socialAppForceFreshStart = true;
+    window.__socialAppSavedNavigation = null;
+    window.__socialAppForceFreshStart = false;
   }
 })();
 </script>
@@ -7518,19 +7524,10 @@ async function initAuth() {
     console.log("No logged-in user yet");
   }
 
-  // Fresh-document policy: never replay a saved in-app screen. The browser's
-  // own BFCache preserves a surviving document naturally; a newly executed
-  // document always starts from Home. In-app Back continues to use the live
-  // JavaScript navigation stack and browser history created in this session.
-  try {
-    sessionStorage.removeItem("appNavigationState");
-    localStorage.removeItem("socialAppLastScreenState");
-    localStorage.removeItem("socialAppNavigationState");
-  } catch (e) {}
-
-  window.__socialAppSavedNavigation = null;
-  window.__socialAppForceFreshStart = true;
-  window.__socialAppDocumentWasReconstructed = true;
+  // Keep the startup renderer authoritative, then restore a saved destination
+  // only after authentication and the Home shell are ready. The snapshot is
+  // bound to the authenticated user, so it can never cross account boundaries.
+  const savedNavigation = window.__socialAppSavedNavigation;
   if (window.appNavigation) {
     window.appNavigation.stack = [];
     window.appNavigation.current = null;
@@ -7538,15 +7535,64 @@ async function initAuth() {
   }
 
   try {
-    history.replaceState(
-      { appScreen: "app", data: {}, scrollY: 0, __socialAppFreshRoot: true },
-      "",
-      location.pathname + location.search + "#app"
-    );
-  } catch (e) {}
-
-  try {
     await safeStart();
+
+    if (window.__appStartComplete === true && currentUser?.id && savedNavigation &&
+        String(savedNavigation.userId) === String(currentUser.id) &&
+        savedNavigation.current?.screen && Array.isArray(savedNavigation.stack)) {
+      try {
+        const cleanStack = savedNavigation.stack
+          .filter(item => item && typeof item.screen === "string")
+          .slice(-40)
+          .map(item => ({
+            screen: item.screen,
+            data: item.data && typeof item.data === "object" ? item.data : {},
+            scrollY: Math.max(0, Number(item.scrollY) || 0),
+            timestamp: Number(item.timestamp) || Date.now()
+          }));
+        window.appNavigation.stack = cleanStack;
+        window.appNavigation.current = {
+          screen: savedNavigation.current.screen,
+          data: savedNavigation.current.data && typeof savedNavigation.current.data === "object"
+            ? savedNavigation.current.data : {},
+          scrollY: Math.max(0, Number(savedNavigation.current.scrollY) || 0),
+          timestamp: Number(savedNavigation.current.timestamp) || Date.now()
+        };
+
+        const restored = await window.restoreNavigationState({
+          screen: window.appNavigation.current.screen,
+          data: window.appNavigation.current.data,
+          scrollY: window.appNavigation.current.scrollY
+        });
+
+        if (restored) {
+          const restoredCurrent = window.appNavigation.current;
+          history.replaceState({
+            appScreen: restoredCurrent.screen,
+            data: restoredCurrent.data || {},
+            scrollY: Number(restoredCurrent.scrollY) || 0
+          }, "", location.pathname + location.search + "#" + restoredCurrent.screen);
+          window.syncNavigationSession?.(restoredCurrent);
+          window.__socialAppDocumentWasReconstructed = true;
+          console.log("♻️ RESTORED SAVED SOCIALAPP SCREEN:", restoredCurrent.screen);
+        } else {
+          console.warn("Saved SocialApp screen could not be restored; returning to Home.");
+          window.appNavigation.stack = [];
+          await window.goHome?.(false);
+          window.clearSocialAppNavigationSnapshot?.();
+        }
+      } catch (restoreError) {
+        console.warn("Saved SocialApp navigation restoration failed:", restoreError);
+        window.appNavigation.stack = [];
+        await window.goHome?.(false);
+        window.clearSocialAppNavigationSnapshot?.();
+      }
+    } else if (savedNavigation) {
+      // A different or signed-out account must never inherit the old screen.
+      window.clearSocialAppNavigationSnapshot?.();
+      window.__socialAppSavedNavigation = null;
+    }
+
     // Re-enable authenticated topbar controls after the first UI build.
     window.__socialAppSetTopbarAuthState?.(
       !!(currentUser?.id && !window.__socialAppLogoutInProgress)
@@ -8132,6 +8178,8 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
   }
 
   if (event === "SIGNED_OUT") {
+    // A signed-out session must never retain a restorable authenticated page.
+    window.clearSocialAppNavigationSnapshot?.();
     // A signed-out Home always starts on Explore; never carry the last
     // account's Following selection onto the login screen or next account.
     activeTab = "explore";
@@ -8203,6 +8251,8 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
   // previous account's feed and rendered DOM before restoring the new session.
   if (event === "SIGNED_IN" && currentUser && previousUserId &&
       String(previousUserId) !== String(currentUser.id)) {
+    // Never carry one account's saved screen/stack into another account.
+    window.clearSocialAppNavigationSnapshot?.();
     window.feedCache = { explore: null, following: null };
     window.postsState = [];
     window.renderedPosts = new Set();
@@ -8655,8 +8705,10 @@ window.logout = async function () {
   try {
     sessionStorage.removeItem('appNavigationState');
     sessionStorage.removeItem('socialAppPreviousDocumentEnded');
+    sessionStorage.removeItem('socialAppNavigationSnapshot');
     localStorage.removeItem('socialAppNavigationState');
     localStorage.removeItem('socialAppLastScreenState');
+    localStorage.removeItem('socialAppNavigationSnapshot');
     window.__socialAppSavedNavigation = null;
     window.__socialAppForceFreshStart = true;
   } catch (_) {}
@@ -57169,10 +57221,54 @@ window.getNavigationData = function () {
 };
 
 
+window.clearSocialAppNavigationSnapshot = function () {
+    try {
+        sessionStorage.removeItem("socialAppNavigationSnapshot");
+        localStorage.removeItem("socialAppNavigationSnapshot");
+        sessionStorage.removeItem("appNavigationState");
+    } catch (error) {}
+    window.__socialAppSavedNavigation = null;
+};
+
 window.syncNavigationSession = function (state) {
-    // Intentionally do not persist screen state. Only the current live
-    // document owns its navigation stack; a new document starts at Home.
-    return;
+    // Persist a compact, account-bound mirror after every real navigation.
+    // This is used only if Android recreates the WebView document; a live
+    // background/foreground return continues using the mounted DOM in memory.
+    try {
+        const userId = String(window.currentUser?.id || currentUser?.id || session?.user?.id || "");
+        if (!userId || !window.appNavigation) return;
+        const current = state || window.appNavigation.current;
+        if (!current?.screen) return;
+        const snapshot = {
+            version: 2,
+            userId,
+            savedAt: Date.now(),
+            current: {
+                screen: current.screen,
+                data: current.data && typeof current.data === "object" ? current.data : {},
+                scrollY: Math.max(0, Number(current.scrollY) || 0),
+                timestamp: Number(current.timestamp) || Date.now()
+            },
+            stack: (Array.isArray(window.appNavigation.stack) ? window.appNavigation.stack : [])
+                .slice(-40)
+                .map(item => ({
+                    screen: item?.screen,
+                    data: item?.data && typeof item.data === "object" ? item.data : {},
+                    scrollY: Math.max(0, Number(item?.scrollY) || 0),
+                    timestamp: Number(item?.timestamp) || Date.now()
+                }))
+                .filter(item => typeof item.screen === "string")
+        };
+        const encoded = JSON.stringify(snapshot);
+        if (encoded.length > 250000) {
+            console.warn("SocialApp navigation snapshot is too large; keeping the previous snapshot.");
+            return;
+        }
+        sessionStorage.setItem("socialAppNavigationSnapshot", encoded);
+        localStorage.setItem("socialAppNavigationSnapshot", encoded);
+    } catch (error) {
+        console.warn("Could not persist SocialApp navigation snapshot:", error);
+    }
 };
 
 
@@ -57183,8 +57279,18 @@ window.syncNavigationSession = function (state) {
 // prevent the OS from doing that, but we can persist the exact app screen and
 // scroll position so the reconstructed page returns to where the user left it.
 window.persistNavigationBeforeBackground = function () {
-    // No cross-document screen restoration: retain state only in live memory.
-    return;
+    try {
+        const nav = window.appNavigation;
+        if (!nav?.current?.screen) return;
+        const scroll = window.getNavigationScrollState?.(nav.current.screen);
+        if (scroll) {
+            nav.current.scrollY = Math.max(0, Number(scroll.scrollY) || 0);
+            nav.current.scrollElement = scroll.scrollElement || "window";
+        }
+        window.syncNavigationSession?.(nav.current);
+    } catch (error) {
+        console.warn("Could not save SocialApp state before backgrounding:", error);
+    }
 };
 
 document.addEventListener("visibilitychange", () => {
@@ -58567,6 +58673,13 @@ window.navigateToScreen = function (
 
 window.restoreNavigationState =
     async function (state) {
+
+    // Restoration must never create a new history entry. The Story Viewer
+    // branch below shares logic with normal navigation, so provide its
+    // explicit restoration context rather than relying on navigateToScreen's
+    // local variables.
+    const navigation = window.appNavigation || (window.appNavigation = {});
+    const addHistory = false;
 
     // =================================================
     // VALIDATE STATE
