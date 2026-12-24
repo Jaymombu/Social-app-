@@ -62026,6 +62026,16 @@ window.addEventListener(
 
             window.appNavigation.restoring = false;
             window.__socialAppNavigationRestoreStartedAt = 0;
+
+            // Rebuild the native WebView Back entry for the newly restored
+            // screen before the next hardware Back press. This lets Android
+            // call WebView.goBack() directly without a JavaScript round-trip.
+            try {
+                window.prepareAndroidBackNavigation?.();
+            } catch (backPreparationError) {
+                console.warn("Android Back re-preparation failed:", backPreparationError);
+            }
+
             window.__notifyAndroidBackNavigationComplete?.();
         }
     }
