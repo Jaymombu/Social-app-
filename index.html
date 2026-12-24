@@ -61275,8 +61275,17 @@ window.addEventListener(
         ) {
 
             console.log(
-                "⏳ RESTORE ALREADY RUNNING"
+                "⏳ RESTORE ALREADY RUNNING — QUEUING BACK STATE"
             );
+
+            // WebView can deliver another hardware-Back popstate while an
+            // earlier screen restore is still awaiting data/UI work. Do not
+            // discard that navigation: replay the latest destination after
+            // the active restore has released the navigation lock.
+            window.__socialAppQueuedPopState = {
+                state: event.state,
+                url: location.href
+            };
 
             return;
         }
@@ -62037,6 +62046,23 @@ window.addEventListener(
             }
 
             window.__notifyAndroidBackNavigationComplete?.();
+
+            // Replay a Back event that arrived during the previous async
+            // restore. Dispatch only after restoring=false so the main
+            // popstate controller can process it normally.
+            const queuedPopState = window.__socialAppQueuedPopState;
+            if (queuedPopState) {
+                window.__socialAppQueuedPopState = null;
+                Promise.resolve().then(function () {
+                    try {
+                        window.dispatchEvent(new PopStateEvent("popstate", {
+                            state: queuedPopState.state
+                        }));
+                    } catch (queuedBackError) {
+                        console.warn("Queued Android Back could not be replayed:", queuedBackError);
+                    }
+                });
+            }
         }
     }
 );
