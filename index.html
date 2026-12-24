@@ -8789,7 +8789,7 @@ window.loadUserAppAppearance = async function(userId) {
   catch(e){console.warn("Could not load personal appearance preferences:",e);window.applyUserAppAppearance({theme:localStorage.getItem("theme")||"dark"});}
 };
 
-window.openAppAppearanceSettings = async function() {
+window.openAppAppearanceSettings = async function(addHistory = true) {
   let screen=document.getElementById("appAppearanceSettingsScreen");
   if(!screen){
     screen=document.createElement("section");screen.id="appAppearanceSettingsScreen";
@@ -8870,8 +8870,8 @@ window.openAppAppearanceSettings = async function() {
   const currentHistoryState=history.state||{};
   if(currentHistoryState.appScreen!=="appAppearanceSettingsScreen" &&
      typeof window.navigateToScreen==="function"){
-    window.navigateToScreen("appAppearanceSettingsScreen",{source:"profileSettings"},true);
-  }else if(currentHistoryState.appScreen!=="appAppearanceSettingsScreen"){
+    window.navigateToScreen("appAppearanceSettingsScreen",{source:"profileSettings"},addHistory !== false);
+  }else if(currentHistoryState.appScreen!=="appAppearanceSettingsScreen" && addHistory !== false){
     const parent={appScreen:currentHistoryState.appScreen||"profileSettingsScreen",data:currentHistoryState.data||{source:"profile"},scrollY:Number(currentHistoryState.scrollY)||0};
     history.pushState({appScreen:"appAppearanceSettingsScreen",data:{source:"profileSettings",parent},scrollY:0},"","#appAppearanceSettingsScreen");
   }
@@ -38143,7 +38143,7 @@ window.openProfileSettings = async function (addHistory = true) {
     timezone:(Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Nairobi')
   };
   const escapeText = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-  window.openNotificationPreferences = async function(){
+  window.openNotificationPreferences = async function(addHistory = true){
     const client = window.supabase;
     const userId = window.currentUser?.id || window.session?.user?.id || (typeof session !== 'undefined' ? session?.user?.id : null);
     if (!client || !userId) { alert('Please sign in again to manage notification preferences.'); return; }
@@ -38152,7 +38152,14 @@ window.openProfileSettings = async function (addHistory = true) {
     if (error) { alert('Could not load notification preferences. Please try again.'); console.error(error); return; }
     row = {...row,...(data||{})};
     const existing = document.getElementById('saNotificationPreferencesScreen');
-    if (existing) return true;
+    if (existing) {
+      existing.style.display = 'block';
+      existing.style.visibility = 'visible';
+      existing.style.opacity = '1';
+      existing.style.pointerEvents = 'auto';
+      window.__saNotificationPreferencesOpen = true;
+      return true;
+    }
     // Give this full-screen panel its own browser-history entry so Android
     // Back and desktop browser Back close the panel before leaving SocialApp.
     const previousHistoryState = history.state && typeof history.state === 'object'
@@ -38162,12 +38169,16 @@ window.openProfileSettings = async function (addHistory = true) {
       __saNotificationPreferences: true,
       __saNotificationPreferencesReturn: previousHistoryState
     };
-    try {
-      history.pushState(notificationHistoryState, '', location.href);
+    if (addHistory !== false) {
+      try {
+        history.pushState(notificationHistoryState, '', location.href);
+        window.__saNotificationPreferencesOpen = true;
+      } catch (historyError) {
+        console.warn('Notification controls history entry could not be added:', historyError);
+        window.__saNotificationPreferencesOpen = false;
+      }
+    } else {
       window.__saNotificationPreferencesOpen = true;
-    } catch (historyError) {
-      console.warn('Notification controls history entry could not be added:', historyError);
-      window.__saNotificationPreferencesOpen = false;
     }
     const panel = document.createElement('div'); panel.id='saNotificationPreferencesScreen';
     panel.style.cssText='position:fixed;inset:0;z-index:1000005;background:#090909;color:#fff;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 0 32px;box-sizing:border-box;font-family:inherit;';
@@ -40062,6 +40073,9 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
     const screenId = "accountSecuritySettingsScreen";
     let screen = document.getElementById(screenId);
     if (!screen) { screen = document.createElement("div"); screen.id = screenId; document.body.appendChild(screen); }
+    // Bind this mounted security panel to the authenticated account. A panel
+    // must never be reused after an account switch.
+    screen.dataset.userId = String(uid);
     if (screen.__mfaCleanupPromise) await screen.__mfaCleanupPromise;
     Object.assign(screen.style, {position:"fixed",inset:"0",width:"100%",height:"100dvh",zIndex:"2147483646",display:"block",overflowY:"auto",overflowX:"hidden",background:"#000",color:"#fff",boxSizing:"border-box",WebkitOverflowScrolling:"touch"});
     ["app","profileScreen","searchScreen","notificationsScreen","inboxScreen","chatScreen","commentsScreen","profileSettingsScreen","editProfileScreen","languageSettingsScreen","privacySettingsScreen","followRequestsScreen","savedPostsScreen","subscriptionHistorySettingsScreen"].forEach(id=>{const el=document.getElementById(id);if(el&&el!==screen)el.style.display="none";});
@@ -58679,6 +58693,37 @@ window.restoreNavigationState =
 
 
     // =================================================
+    // REVEAL A MOUNTED SCREEN WITHOUT REBUILDING IT
+    // =================================================
+    // Keep every screen root in the DOM, but make exactly the requested
+    // top-level page interactive. This shared helper is used by the remaining
+    // restoration branches and by the generic mounted-screen fallback.
+    const revealMountedScreen = function (screenId, display = "block") {
+        const target = document.getElementById(screenId);
+        if (!target) return false;
+        const mountedRoots = [
+            "app", "profileScreen", "searchScreen", "notificationsScreen",
+            "inboxScreen", "chatScreen", "commentsScreen", "profileSettingsScreen",
+            "editProfileScreen", "languageSettingsScreen", "privacySettingsScreen",
+            "followRequestsScreen", "savedPostsScreen", "subscriptionHistorySettingsScreen",
+            "accountSecuritySettingsScreen", "appAppearanceSettingsScreen",
+            "saNotificationPreferencesScreen", "adminPanelScreen", "socialAppPremiumScreen"
+        ];
+        mountedRoots.forEach(id => {
+            if (id === screenId) return;
+            const other = document.getElementById(id);
+            if (!other) return;
+            other.style.setProperty("display", "none", "important");
+            other.style.setProperty("visibility", "hidden", "important");
+            other.style.setProperty("opacity", "0", "important");
+            other.style.setProperty("pointer-events", "none", "important");
+        });
+        showScreen(screenId, display);
+        if (typeof window.lockBackground === "function") window.lockBackground();
+        return true;
+    };
+
+    // =================================================
     // REMOVE STALE OVERLAYS
     //
     // Normal screens should never leave an old
@@ -58851,6 +58896,26 @@ window.restoreNavigationState =
     }
 
     // =================================================
+    // PERSONAL APPEARANCE SETTINGS
+    // =================================================
+    // Reuse the existing controls so unsaved selections and the user's
+    // current preview remain intact when returning from another screen.
+    if (screen === "appAppearanceSettingsScreen") {
+        const appearanceScreen = document.getElementById("appAppearanceSettingsScreen");
+        if (appearanceScreen && appearanceScreen.children.length) {
+            revealMountedScreen("appAppearanceSettingsScreen", "block");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            return true;
+        }
+        if (typeof window.openAppAppearanceSettings === "function") {
+            await window.openAppAppearanceSettings(false);
+            return !!document.getElementById("appAppearanceSettingsScreen");
+        }
+        await restoreSource();
+        return false;
+    }
+
+    // =================================================
     // HOME
     // =================================================
 
@@ -58882,6 +58947,13 @@ window.restoreNavigationState =
                 document.getElementById("adminPanelScreen")?.dataset?.tab ||
                 "dashboard";
 
+            const mountedAdmin = document.getElementById("adminPanelScreen");
+            const mountedAdminTab = mountedAdmin?.dataset?.tab || "";
+            if (mountedAdmin && mountedAdmin.children.length && mountedAdminTab === adminTab && data.adminView !== "user") {
+                revealMountedScreen("adminPanelScreen", "block");
+                document.body.classList.add("socialapp-admin-open");
+                return true;
+            }
             if(typeof window.adminLoad === "function"){
                 await window.adminLoad(adminTab, true);
                 if(data.adminView === "user" && data.userId && typeof window.adminOpenUser === "function") {
@@ -58895,6 +58967,26 @@ window.restoreNavigationState =
         }
 
         await restoreHome();
+        return false;
+    }
+
+    // =================================================
+    // ACCOUNT SECURITY / TWO-FACTOR AUTHENTICATION
+    // =================================================
+    if (screen === "accountSecuritySettingsScreen") {
+        const securityScreen = document.getElementById("accountSecuritySettingsScreen");
+        const activeUserId = String(data.userId || session?.user?.id || window.currentUser?.id || "");
+        const mountedUserId = String(securityScreen?.dataset?.userId || "");
+        if (securityScreen && securityScreen.children.length && activeUserId && mountedUserId === activeUserId) {
+            revealMountedScreen("accountSecuritySettingsScreen", "block");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            return true;
+        }
+        if (typeof window.openAccountSecuritySettings === "function" && activeUserId) {
+            await window.openAccountSecuritySettings(false);
+            return !!document.getElementById("accountSecuritySettingsScreen");
+        }
+        await restoreSource();
         return false;
     }
 
@@ -58919,6 +59011,27 @@ window.restoreNavigationState =
             await restoreHome();
 
             return false;
+        }
+
+        // Reuse the already-rendered comments for the same post. This keeps
+        // the comment list, draft text, scroll position and open thread intact
+        // when returning from a profile or reaction-users screen. A different
+        // post still goes through openComments() below and loads its own data.
+        const mountedComments = document.getElementById("commentsScreen");
+        const mountedCommentsPostId = String(
+            window.currentPostId || mountedComments?.dataset?.postId || ""
+        );
+        if (mountedComments && mountedComments.children.length &&
+            mountedCommentsPostId === String(postId)) {
+            showScreen("commentsScreen", "flex");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            if (typeof window.lockBackground === "function") window.lockBackground();
+            if (window.reactionProfileReturn &&
+                String(window.reactionProfileReturn.postId) === String(postId) &&
+                typeof window.restoreReactionUsers === "function") {
+                await window.restoreReactionUsers();
+            }
+            return true;
         }
 
         window.restoringCommentsFromNavigation =
@@ -59297,18 +59410,10 @@ if (
         );
     }
 
-    // ---------------------------------------------
-    // RESTORE PROFILE TAB CONTENT
-    // ---------------------------------------------
-    // The tab styling alone is not enough after a reload/back restoration;
-    // the selected tab's data must be loaded into #profilePosts as well.
-    if (tab === "videos" && typeof window.loadProfileVideos === "function") {
-        await window.loadProfileVideos(data.userId || window.profileNavigationUserId);
-    } else if (tab === "photos" && typeof window.loadProfilePhotos === "function") {
-        await window.loadProfilePhotos(data.userId || window.profileNavigationUserId);
-    } else if (tab === "posts" && typeof window.loadProfilePosts === "function") {
-        await window.loadProfilePosts(data.userId || window.profileNavigationUserId);
-    }
+    // Keep the already-mounted profile tab content. Re-running its loader
+    // here used to clear and rebuild the feed every time Back returned from
+    // a child screen, losing loaded media and causing a visible refresh.
+    // A real profile/tab change is handled by the normal tab click handler.
 
     // ---------------------------------------------
     // RESTORE PROFILE SCROLL
@@ -59386,21 +59491,16 @@ if (
     ) {
 
         try {
-
-            if (
-                typeof window.openSearch ===
-                "function"
-            ) {
-
-                await window.openSearch(
-                    false
-                );
-
+            // Search is already mounted when navigating to a child screen.
+            // Reveal it directly so Back preserves the query, results,
+            // focused input and internal scroll position.
+            const existingSearch = document.getElementById("searchScreen");
+            if (existingSearch && existingSearch.children.length) {
+                showScreen("searchScreen", "block");
+            } else if (typeof window.openSearch === "function") {
+                await window.openSearch(false);
             } else {
-
-                showScreen(
-                    "searchScreen"
-                );
+                showScreen("searchScreen");
             }
 
             return true;
@@ -59524,6 +59624,13 @@ if (
     // Restore the mounted child screen without adding another browser-history
     // entry. This keeps Forward/Back aligned with the central navigation state.
     if (screen === "subscriptionHistorySettingsScreen") {
+        const mountedHistory = document.getElementById("subscriptionHistorySettingsScreen");
+        if (mountedHistory && mountedHistory.children.length) {
+            showScreen("subscriptionHistorySettingsScreen", "block");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            if (typeof window.lockBackground === "function") window.lockBackground();
+            return true;
+        }
         const userId = data.userId || session?.user?.id || null;
         if (!userId || typeof window.openSubscriptionHistorySettings !== "function") {
             console.error("❌ SUBSCRIPTION HISTORY RESTORE: MISSING USER OR OPENER", data);
@@ -59548,6 +59655,14 @@ if (
         screen ===
         "editProfileScreen"
     ) {
+
+        const mountedEditProfile = document.getElementById("editProfileScreen");
+        if (mountedEditProfile && mountedEditProfile.children.length) {
+            showScreen("editProfileScreen", "block");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            if (typeof window.lockBackground === "function") window.lockBackground();
+            return true;
+        }
 
         try {
 
@@ -59610,6 +59725,14 @@ if (
         screen ===
         "languageSettingsScreen"
     ) {
+
+        const mountedLanguage = document.getElementById("languageSettingsScreen");
+        if (mountedLanguage && mountedLanguage.children.length) {
+            showScreen("languageSettingsScreen", "block");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            if (typeof window.lockBackground === "function") window.lockBackground();
+            return true;
+        }
 
         const userId =
             data.userId ||
@@ -59689,6 +59812,14 @@ if (
         "privacySettingsScreen"
     ) {
 
+        const mountedPrivacy = document.getElementById("privacySettingsScreen");
+        if (mountedPrivacy && mountedPrivacy.children.length) {
+            showScreen("privacySettingsScreen", "block");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            if (typeof window.lockBackground === "function") window.lockBackground();
+            return true;
+        }
+
         const userId =
             data.userId ||
             session?.user?.id ||
@@ -59767,6 +59898,14 @@ if (
         "followRequestsScreen"
     ) {
 
+        const mountedFollowRequests = document.getElementById("followRequestsScreen");
+        if (mountedFollowRequests && mountedFollowRequests.children.length) {
+            showScreen("followRequestsScreen", "block");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            if (typeof window.lockBackground === "function") window.lockBackground();
+            return true;
+        }
+
         const userId =
             data.userId ||
             session?.user?.id ||
@@ -59837,6 +59976,14 @@ if (
         "savedPostsScreen"
     ) {
 
+        const mountedSavedPosts = document.getElementById("savedPostsScreen");
+        if (mountedSavedPosts && mountedSavedPosts.children.length) {
+            showScreen("savedPostsScreen", "block");
+            if (typeof window.hideTopBar === "function") window.hideTopBar();
+            if (typeof window.lockBackground === "function") window.lockBackground();
+            return true;
+        }
+
         const userId =
             data.userId ||
             session?.user?.id ||
@@ -59894,21 +60041,13 @@ if (
     ) {
 
         try {
-
-            if (
-                typeof window.openNotifications ===
-                "function"
-            ) {
-
-                await window.openNotifications(
-                    false
-                );
-
+            const existingNotifications = document.getElementById("notificationsScreen");
+            if (existingNotifications && document.getElementById("notificationsList")) {
+                showScreen("notificationsScreen", "block");
+            } else if (typeof window.openNotifications === "function") {
+                await window.openNotifications(false);
             } else {
-
-                showScreen(
-                    "notificationsScreen"
-                );
+                showScreen("notificationsScreen");
             }
 
             // Follow Requests → Notifications must restore the inner
@@ -59956,21 +60095,13 @@ if (
     ) {
 
         try {
-
-            if (
-                typeof window.openInbox ===
-                "function"
-            ) {
-
-                await window.openInbox(
-                    false
-                );
-
+            const existingInbox = document.getElementById("inboxScreen");
+            if (existingInbox && existingInbox.children.length) {
+                showScreen("inboxScreen", "block");
+            } else if (typeof window.openInbox === "function") {
+                await window.openInbox(false);
             } else {
-
-                showScreen(
-                    "inboxScreen"
-                );
+                showScreen("inboxScreen");
             }
 
             return true;
@@ -60024,12 +60155,15 @@ if (
             // reveal the already-mounted chat. Re-running openChat() here
             // clears and rebuilds #chatMessages, which causes the visible
             // blink/refresh behind the media viewer.
+            const existingChatUser = String(window.currentChatUser || window.__activeChatUserId || "");
             const preserveExistingChat =
-                window.__preserveChatOnMediaClose === true &&
-                String(window.currentChatUser || window.__activeChatUserId || "") === String(userId) &&
-                !!document.getElementById("chatMessages");
+                existingChatUser === String(userId) &&
+                !!document.getElementById("chatMessages") &&
+                !!document.getElementById("chatScreen");
 
             if (preserveExistingChat) {
+                // Reuse the live conversation DOM on every return to the
+                // same chat. Do not call openChat(), which reloads messages.
                 window.__preserveChatOnMediaClose = false;
                 const chatScreen = document.getElementById("chatScreen");
                 if (chatScreen) {
@@ -60875,6 +61009,45 @@ if (requestedUserId) {
         }
     }
 
+
+    // =================================================
+    // NOTIFICATION PREFERENCES
+    // =================================================
+    if (screen === "saNotificationPreferencesScreen") {
+        const preferencesPanel = document.getElementById("saNotificationPreferencesScreen");
+        if (preferencesPanel) {
+            revealMountedScreen("saNotificationPreferencesScreen", "block");
+            window.__saNotificationPreferencesOpen = true;
+            return true;
+        }
+        if (typeof window.openNotificationPreferences === "function") {
+            await window.openNotificationPreferences(false);
+            return !!document.getElementById("saNotificationPreferencesScreen");
+        }
+        await restoreSource();
+        return false;
+    }
+
+    // =================================================
+    // GENERIC MOUNTED SCREEN FALLBACK
+    // =================================================
+    // Future screens with a real mounted DOM root can participate in Back
+    // restoration without adding another bespoke loader. Never apply this to
+    // auth, home, or identity-bound screens handled above.
+    if (typeof screen === "string" && /^[A-Za-z][A-Za-z0-9_-]*Screen$/.test(screen) &&
+        !["socialAppSignedOutScreen", "accountRestrictedScreen"].includes(screen)) {
+        const mountedScreen = document.getElementById(screen);
+        if (mountedScreen && mountedScreen.children.length) {
+            const expectedUserId = String(data.userId || session?.user?.id || window.currentUser?.id || "");
+            const mountedUserId = String(mountedScreen.dataset?.userId || "");
+            if (mountedUserId && expectedUserId && mountedUserId !== expectedUserId) {
+                console.warn("Skipping cached screen from a different account:", screen);
+            } else {
+                revealMountedScreen(screen, mountedScreen.dataset?.display || "block");
+                return true;
+            }
+        }
+    }
 
     // =================================================
     // UNKNOWN SCREEN
