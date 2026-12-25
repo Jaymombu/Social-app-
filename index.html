@@ -51659,7 +51659,16 @@ window.defaultNavigationBack = async function(fallbackScreen="app"){
 // CHAT → PREVIOUS SCREEN
 // =====================================================
 
-window.closeChat = async function () {
+window.closeChat = function () {
+  // Capture the active conversation before clearing its state. Most
+  // importantly, navigate immediately: Android Back must never wait for a
+  // Supabase typing-status request before the conversation can close.
+  const closingUserId = currentChatUser;
+  const closingSessionUserId = session?.user?.id || null;
+  const state = history.state || null;
+  const current = window.appNavigation?.current || null;
+  const isChatHistory = state?.appScreen === "chatScreen" || current?.screen === "chatScreen";
+  const source = window._chatReturnState?.source || chatOpenedFrom || "inbox";
 
   window.__chatOpenToken = (window.__chatOpenToken || 0) + 1;
   window.__chatLoadToken = (window.__chatLoadToken || 0) + 1;
@@ -51668,182 +51677,51 @@ window.closeChat = async function () {
   clearInterval(window.__chatStatusPollTimer);
   window.__chatStatusPollTimer = null;
   window.__chatStatusPollUser = null;
-  // Do not clear the chat DOM before navigation. Clearing it here creates a
-  // visible empty frame and makes the next screen look like it is waiting for
-  // a reload. The next chat open will detach/replace it safely.
-
-  console.log("🔙 CLOSE CHAT");
-
-  // The main app top bar may be restored by the destination screen.
-  // Remove the chat-only lock before leaving Messages.
   document.body.classList.remove("chat-screen-active");
 
-  // =====================================================
-  // STOP TYPING
-  // =====================================================
-
-  if (session?.user && currentChatUser) {
-
-    try {
-
-      await supabase
-        .from("typing_status")
-        .upsert({
-          user_id: session.user.id,
-          receiver_id: currentChatUser,
-          typing: false,
-          updated_at: new Date()
-        });
-
-    } catch (err) {
-
-      console.log(
-        "Typing cleanup error:",
-        err
-      );
-
-    }
-
-  }
-
-  // =====================================================
-  // REMOVE CHAT CHANNELS
-  // =====================================================
-
-  if (window.chatStatusChannel) {
-
-    supabase.removeChannel(
-      window.chatStatusChannel
-    );
-
-    window.chatStatusChannel = null;
-
-  }
-
-  if (window.typingChannel) {
-
-    supabase.removeChannel(
-      window.typingChannel
-    );
-
-    window.typingChannel = null;
-
-  }
-
-  if (window.messageSeenChannel) {
-
-    supabase.removeChannel(
-      window.messageSeenChannel
-    );
-
-    window.messageSeenChannel = null;
-
-  }
-
-  // =====================================================
-  // CHECK CURRENT HISTORY
-  // =====================================================
-
-  const state =
-    history.state || null;
-
-  const current =
-    window.appNavigation?.current || null;
-
-  // =====================================================
-  // CHAT IS A REAL HISTORY SCREEN
-  //
-  // LET CENTRAL NAVIGATION RESTORE THE PREVIOUS SCREEN.
-  // =====================================================
-
-  // Detach the closed conversation before navigation restores another screen.
+  // Detach the conversation immediately so a late message/status callback
+  // cannot keep the old chat active while the previous screen is restored.
   currentChatUser = null;
   chatOpenedFrom = null;
   window.__activeChatUserId = null;
-  loadUnreadMessages();
-  window.scheduleInboxRefresh?.();
-
-  if (
-    state?.appScreen === "chatScreen" ||
-    current?.screen === "chatScreen"
-  ) {
-
-    console.log(
-      "🌐 CHAT → history.back()"
-    );
-
-    history.back();
-
-    return;
-  }
-
-  // =====================================================
-  // FALLBACK ONLY
-  // =====================================================
-
-  console.warn(
-    "⚠️ CHAT HISTORY NOT FOUND → FALLBACK"
-  );
-
-  const source =
-    window._chatReturnState?.source ||
-    chatOpenedFrom ||
-    "inbox";
-
-  currentChatUser = null;
-  chatOpenedFrom = null;
-
   window._chatReturnState = null;
 
-  // =====================================================
-  // FALLBACK: NOTIFICATIONS
-  // =====================================================
+  if (isChatHistory) {
+    history.back();
+  } else if (source === "notifications" && typeof window.openNotifications === "function") {
+    window.openNotifications(false);
+  } else if (source === "search" && typeof window.openSearch === "function") {
+    window.openSearch(false);
+  } else if (typeof window.openInbox === "function") {
+    window.openInbox(false);
+  } else if (typeof window.goHome === "function") {
+    window.goHome(false);
+  }
 
-  if (source === "notifications") {
-
-    if (
-      typeof window.openNotifications ===
-      "function"
-    ) {
-
-      await window.openNotifications(false);
-
+  // Cleanup is deliberately best-effort and non-blocking. It must not hold
+  // the Android Back lock or delay the screen transition.
+  try {
+    if (closingSessionUserId && closingUserId && window.supabase) {
+      Promise.resolve(supabase.from("typing_status").upsert({
+        user_id: closingSessionUserId,
+        receiver_id: closingUserId,
+        typing: false,
+        updated_at: new Date()
+      })).catch(err => console.log("Typing cleanup error:", err));
     }
-
-    return;
+  } catch (err) {
+    console.log("Typing cleanup error:", err);
   }
 
-  // =====================================================
-  // FALLBACK: SEARCH
-  // =====================================================
+  ["chatStatusChannel", "typingChannel", "messageSeenChannel"].forEach(name => {
+    const channel = window[name];
+    if (!channel) return;
+    try { Promise.resolve(supabase.removeChannel(channel)).catch(() => {}); } catch (_) {}
+    window[name] = null;
+  });
 
-  if (source === "search") {
-
-    if (
-      typeof window.openSearch ===
-      "function"
-    ) {
-
-      await window.openSearch(false);
-
-    }
-
-    return;
-  }
-
-  // =====================================================
-  // FALLBACK: INBOX
-  // =====================================================
-
-  if (
-    typeof window.openInbox ===
-    "function"
-  ) {
-
-    await window.openInbox(false);
-
-  }
-
+  try { loadUnreadMessages(); } catch (_) {}
+  try { window.scheduleInboxRefresh?.(); } catch (_) {}
 };
 
 // =====================================================
