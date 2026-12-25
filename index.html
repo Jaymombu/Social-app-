@@ -57566,18 +57566,23 @@ window.setCurrentNavigationState = function (
 
     if (!screen) return;
 
+    const previous = window.appNavigation?.current || null;
+    const normalizedScrollY = Number.isFinite(Number(scrollY)) ? Number(scrollY) : 0;
+    const changedScreen = !!previous?.screen && previous.screen !== screen;
     const state = {
         screen,
         data: data || {},
-        scrollY:
-            Number.isFinite(Number(scrollY))
-                ? Number(scrollY)
-                : 0,
+        scrollY: normalizedScrollY,
+        sourceScreen: changedScreen && window.appNavigation.restoring !== true
+            ? previous.screen : (previous?.sourceScreen || null),
+        sourceData: changedScreen && window.appNavigation.restoring !== true
+            ? { ...(previous.data || {}) } : { ...(previous?.sourceData || {}) },
+        sourceScrollY: changedScreen && window.appNavigation.restoring !== true
+            ? (Number(previous.scrollY) || 0) : (Number(previous?.sourceScrollY) || 0),
         timestamp: Date.now()
     };
 
-    window.appNavigation.current =
-        state;
+    window.appNavigation.current = state;
 
     window.syncNavigationSession(state);
 
@@ -61110,6 +61115,23 @@ window.__notifyAndroidBackNavigationComplete = function () {
     }
 };
 
+window.getSocialAppPreviousNavigationState = function (nav) {
+    if (!nav) return null;
+    const stackPrevious = Array.isArray(nav.stack) && nav.stack.length
+        ? nav.stack[nav.stack.length - 1] : null;
+    if (stackPrevious?.screen) return stackPrevious;
+    const current = nav.current;
+    if (current?.sourceScreen) {
+        return {
+            screen: current.sourceScreen,
+            data: { ...(current.sourceData || {}) },
+            scrollY: Number(current.sourceScrollY) || 0,
+            timestamp: Number(current.timestamp) || Date.now()
+        };
+    }
+    return null;
+};
+
 window.prepareAndroidBackNavigation = function () {
     try {
         const nav = window.appNavigation;
@@ -61120,9 +61142,7 @@ window.prepareAndroidBackNavigation = function () {
         // until its own finally block completes.
         if (nav.restoring === true) return "BUSY";
 
-        const previous = Array.isArray(nav.stack) && nav.stack.length
-            ? nav.stack[nav.stack.length - 1]
-            : null;
+        const previous = window.getSocialAppPreviousNavigationState(nav);
         if (!previous?.screen) {
             window.__socialAppAndroidBackPreparedFor = null;
             return "NO_PREVIOUS";
@@ -61169,9 +61189,7 @@ window.handleAndroidBack = function () {
             return "QUEUED";
         }
 
-        const previous = Array.isArray(nav.stack) && nav.stack.length
-            ? nav.stack[nav.stack.length - 1]
-            : null;
+        const previous = window.getSocialAppPreviousNavigationState(nav);
         if (!previous?.screen || !nav.current?.screen) return "NO_PREVIOUS";
 
         const current = nav.current;
