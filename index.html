@@ -61000,6 +61000,19 @@ window.__socialAppAndroidBackPending = false;
 window.__socialAppAndroidBackDrainScheduled = false;
 window.__socialAppBackgroundedAt = 0;
 
+// Native Android lifecycle callbacks are more reliable than visibilitychange
+// alone in WebView. MainActivity marks the exact pause/resume boundary here.
+window.__socialAppAndroidBackground = function () {
+    window.__socialAppBackgroundedAt = Date.now();
+    return "BACKGROUND_RECORDED";
+};
+
+window.__socialAppAndroidResume = function () {
+    if (document.visibilityState === "hidden") return "STILL_HIDDEN";
+    const result = window.__socialAppRecoverBackNavigationAfterResume?.();
+    return result || "READY";
+};
+
 // Android WebView can suspend JavaScript while the app is in the background.
 // If that happens during an async popstate restore, the in-memory restoring
 // flag can survive the pause and block every later Back press. Only recover a
