@@ -61098,6 +61098,15 @@ window.__socialAppAndroidBackDrainScheduled = false;
 // restored must not be discarded. Keep at most one pending press, then run it
 // after the active popstate restoration has completely finished.
 window.__notifyAndroidBackNavigationComplete = function () {
+    // Release the native Back lock only after the popstate screen restore has
+    // finished. This prevents a rapid second hardware press from traversing
+    // another history entry while the first destination is still loading.
+    try {
+        window.AndroidSecure?.onBackNavigationComplete?.();
+    } catch (nativeBackNotifyError) {
+        console.warn("Native Back completion notification failed:", nativeBackNotifyError);
+    }
+
     if (window.__socialAppAndroidBackPending &&
         !window.__socialAppAndroidBackDrainScheduled) {
         window.__socialAppAndroidBackDrainScheduled = true;
@@ -61133,47 +61142,18 @@ window.getSocialAppPreviousNavigationState = function (nav) {
 };
 
 window.prepareAndroidBackNavigation = function () {
+    // The normal navigateToScreen() path already creates exactly one
+    // History API entry for each real screen transition. Do not manufacture
+    // extra parent/current entries on resume: doing so duplicates history
+    // and can make Android Back appear to require several presses.
     try {
         const nav = window.appNavigation;
         if (!nav || !nav.current?.screen) return "BUSY";
-
-        // Never clear an active restore based on elapsed wall-clock time.
-        // Android may suspend this WebView; the restore remains authoritative
-        // until its own finally block completes.
         if (nav.restoring === true) return "BUSY";
-
         const previous = window.getSocialAppPreviousNavigationState(nav);
-        if (!previous?.screen) {
-            window.__socialAppAndroidBackPreparedFor = null;
-            return "NO_PREVIOUS";
-        }
-
-        const current = nav.current;
-        const key = `${current.screen}|${current.timestamp || 0}|${previous.screen}|${previous.timestamp || 0}`;
-        if (window.__socialAppAndroidBackPreparedFor === key) return "READY";
-
-        const epoch = window.__socialAppHistoryEpoch;
-        const previousState = {
-            appScreen: previous.screen,
-            data: { ...(previous.data || {}) },
-            scrollY: Number(previous.scrollY) || 0,
-            __socialAppHistoryEpoch: epoch,
-            __socialAppAndroidBackWarmup: true
-        };
-        const currentState = {
-            appScreen: current.screen,
-            data: { ...(current.data || {}) },
-            scrollY: Number(current.scrollY) || 0,
-            __socialAppHistoryEpoch: epoch,
-            __socialAppAndroidBackWarmup: true
-        };
-
-        history.replaceState(previousState, "", location.pathname + location.search + "#" + previous.screen);
-        history.pushState(currentState, "", location.pathname + location.search + "#" + current.screen);
-        window.__socialAppAndroidBackPreparedFor = key;
-        return "READY";
+        return previous?.screen ? "READY" : "NO_PREVIOUS";
     } catch (error) {
-        console.warn("Android Back history warm-up failed:", error);
+        console.warn("Android Back readiness check failed:", error);
         return "ERROR: " + String(error);
     }
 };
@@ -61183,8 +61163,7 @@ window.handleAndroidBack = function () {
         const nav = window.appNavigation;
         if (!nav) return "BUSY";
         if (nav.restoring === true) {
-            // Preserve one additional hardware Back press instead of silently
-            // dropping it while the current screen is being restored.
+            // Keep one additional press until the current async restoration ends.
             window.__socialAppAndroidBackPending = true;
             return "QUEUED";
         }
@@ -61192,23 +61171,25 @@ window.handleAndroidBack = function () {
         const previous = window.getSocialAppPreviousNavigationState(nav);
         if (!previous?.screen || !nav.current?.screen) return "NO_PREVIOUS";
 
-        const current = nav.current;
-        const key = `${current.screen}|${current.timestamp || 0}|${previous.screen}|${previous.timestamp || 0}`;
-        if (window.__socialAppAndroidBackPreparedFor === key &&
-            history.state?.__socialAppAndroidBackWarmup === true) {
-            window.__socialAppAndroidBackPreparedFor = null;
+        // Each real screen transition already pushed its destination with
+        // navigateToScreen(). Traverse that existing entry exactly once.
+        // Never replace/push synthetic entries immediately before Back.
+        if (history.state?.appScreen === nav.current.screen) {
             history.back();
             return "TRAVERSING";
         }
 
-        // Fallback for a Back press before foreground warm-up has completed.
-        const result = window.prepareAndroidBackNavigation();
-        if (result !== "READY") return result;
-        window.__socialAppAndroidBackPreparedFor = null;
-        history.back();
-        return "TRAVERSING";
+        // A mounted overlay may own the current history entry. If it is still
+        // within the same authenticated document, Back should close that
+        // overlay first; the popstate controller handles its state.
+        if (history.state && typeof history.state === "object") {
+            history.back();
+            return "TRAVERSING";
+        }
+
+        return "NO_PREVIOUS";
     } catch (error) {
-        console.warn("Android Back fallback failed:", error);
+        console.warn("Android Back traversal failed:", error);
         return "ERROR: " + String(error);
     }
 };
@@ -62054,14 +62035,8 @@ window.addEventListener(
             window.appNavigation.restoring = false;
             window.__socialAppNavigationRestoreStartedAt = 0;
 
-            // Rebuild the native WebView Back entry for the newly restored
-            // screen before the next hardware Back press. This lets Android
-            // call WebView.goBack() directly without a JavaScript round-trip.
-            try {
-                window.prepareAndroidBackNavigation?.();
-            } catch (backPreparationError) {
-                console.warn("Android Back re-preparation failed:", backPreparationError);
-            }
+            // No synthetic History API entries are needed here. The next
+            // real navigateToScreen() transition will push its own entry.
 
             window.__notifyAndroidBackNavigationComplete?.();
 
