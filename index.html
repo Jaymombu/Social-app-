@@ -51666,9 +51666,14 @@ window.closeChat = function () {
   const closingUserId = currentChatUser;
   const closingSessionUserId = session?.user?.id || null;
   const state = history.state || null;
-  const current = window.appNavigation?.current || null;
-  const isChatHistory = state?.appScreen === "chatScreen" || current?.screen === "chatScreen";
-  const source = window._chatReturnState?.source || chatOpenedFrom || "inbox";
+  const navigation = window.appNavigation || null;
+  const current = navigation?.current || null;
+  const previous = Array.isArray(navigation?.stack) && navigation.stack.length
+    ? navigation.stack[navigation.stack.length - 1]
+    : null;
+  const historyIsChat = state?.appScreen === "chatScreen";
+  const currentIsChat = current?.screen === "chatScreen";
+  const source = window._chatReturnState?.source || chatOpenedFrom || current?.data?.source || "inbox";
 
   window.__chatOpenToken = (window.__chatOpenToken || 0) + 1;
   window.__chatLoadToken = (window.__chatLoadToken || 0) + 1;
@@ -51686,7 +51691,29 @@ window.closeChat = function () {
   window.__activeChatUserId = null;
   window._chatReturnState = null;
 
-  if (isChatHistory) {
+  // Prefer the real browser-history entry only when it actually represents
+  // the open chat. After Android WebView resume, appNavigation.current can
+  // still say chatScreen while history.state points at another screen.
+  if (historyIsChat && history.length > 1) {
+    history.back();
+  } else if (currentIsChat && previous?.screen) {
+    // Re-anchor one genuine History API transition to the mirrored parent.
+    // The existing popstate controller then restores that screen normally.
+    const epoch = window.__socialAppHistoryEpoch;
+    const previousState = {
+      appScreen: previous.screen,
+      data: { ...(previous.data || {}) },
+      scrollY: Number(previous.scrollY) || 0,
+      __socialAppHistoryEpoch: epoch
+    };
+    const currentState = {
+      appScreen: "chatScreen",
+      data: { ...(current?.data || {}) },
+      scrollY: Number(current?.scrollY) || 0,
+      __socialAppHistoryEpoch: epoch
+    };
+    history.replaceState(previousState, "", location.pathname + location.search + "#" + previous.screen);
+    history.pushState(currentState, "", location.pathname + location.search + "#chatScreen");
     history.back();
   } else if (source === "notifications" && typeof window.openNotifications === "function") {
     window.openNotifications(false);
@@ -60971,6 +60998,63 @@ window.__socialAppAndroidBackPreparedFor = null;
 window.__socialAppNavigationRestoreStartedAt = 0;
 window.__socialAppAndroidBackPending = false;
 window.__socialAppAndroidBackDrainScheduled = false;
+window.__socialAppBackgroundedAt = 0;
+
+// Android WebView can suspend JavaScript while the app is in the background.
+// If that happens during an async popstate restore, the in-memory restoring
+// flag can survive the pause and block every later Back press. Only recover a
+// lock that was already active when the document was backgrounded.
+window.__socialAppRecoverBackNavigationAfterResume = function () {
+    try {
+        if (document.visibilityState === "hidden") return "HIDDEN";
+        const nav = window.appNavigation;
+        const backgroundedAt = Number(window.__socialAppBackgroundedAt) || 0;
+        if (!nav) return "NO_NAV";
+
+        if (nav.restoring === true && backgroundedAt > 0) {
+            const restoreStartedAt = Number(window.__socialAppNavigationRestoreStartedAt) || 0;
+            if (!restoreStartedAt || restoreStartedAt <= backgroundedAt) {
+                console.warn("Recovering SocialApp navigation lock left active during Android backgrounding.");
+                nav.restoring = false;
+                window.__socialAppNavigationRestoreStartedAt = 0;
+                window.__socialAppAndroidBackPreparedFor = null;
+                window.__socialAppBackgroundedAt = 0;
+
+                const queued = window.__socialAppQueuedPopState;
+                if (queued) {
+                    window.__socialAppQueuedPopState = null;
+                    Promise.resolve().then(() => {
+                        window.dispatchEvent(new PopStateEvent("popstate", { state: queued.state }));
+                    });
+                }
+                window.__notifyAndroidBackNavigationComplete?.();
+                return "RECOVERED";
+            }
+        }
+
+        window.__socialAppBackgroundedAt = 0;
+        return nav.restoring === true ? "BUSY" : "READY";
+    } catch (error) {
+        console.warn("Android resume navigation recovery failed:", error);
+        return "ERROR: " + String(error);
+    }
+};
+
+document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") {
+        window.__socialAppBackgroundedAt = Date.now();
+        return;
+    }
+    // Wait one task so WebView has completed its foreground lifecycle before
+    // releasing a restore lock that was frozen by the background transition.
+    setTimeout(() => window.__socialAppRecoverBackNavigationAfterResume?.(), 0);
+});
+
+window.addEventListener("pageshow", function () {
+    if (document.visibilityState !== "hidden") {
+        setTimeout(() => window.__socialAppRecoverBackNavigationAfterResume?.(), 0);
+    }
+});
 
 // A hardware Back press received while the previous screen is still being
 // restored must not be discarded. Keep at most one pending press, then run it
@@ -61025,6 +61109,8 @@ window.prepareAndroidBackNavigation = function () {
     // extra parent/current entries on resume: doing so duplicates history
     // and can make Android Back appear to require several presses.
     try {
+        // Also run recovery when called directly by MainActivity.onResume().
+        window.__socialAppRecoverBackNavigationAfterResume?.();
         const nav = window.appNavigation;
         if (!nav || !nav.current?.screen) return "BUSY";
         if (nav.restoring === true) return "BUSY";
@@ -61046,12 +61132,11 @@ window.handleAndroidBack = function () {
         }
 
         const currentScreen = nav.current?.screen || history.state?.appScreen || "";
-        const previous = window.getSocialAppPreviousNavigationState(nav);
-        if (!previous?.screen || !currentScreen) return "NO_PREVIOUS";
+        if (!currentScreen) return "NO_PREVIOUS";
 
-        // Use the same screen-specific close routines as the visible arrow
-        // buttons. These routines perform their own cleanup before traversing
-        // the existing History entry. Do not call history.back() a second time.
+        // Run screen-specific close routines first. Chat has a safe source
+        // fallback even if WebView's browser history and navigation mirror
+        // became temporarily unsynchronised during background/resume.
         const arrowBackHandlers = {
             chatScreen: () => window.closeChat?.(),
             inboxScreen: () => window.closeInbox?.(),
@@ -61063,6 +61148,9 @@ window.handleAndroidBack = function () {
             if (result === false) return "BUSY";
             return "TRAVERSING";
         }
+
+        const previous = window.getSocialAppPreviousNavigationState(nav);
+        if (!previous?.screen) return "NO_PREVIOUS";
 
         // Other screens retain the central navigation restoration path.
         // Their own popstate-specific cleanup remains in the existing listener.
