@@ -61163,30 +61163,35 @@ window.handleAndroidBack = function () {
         const nav = window.appNavigation;
         if (!nav) return "BUSY";
         if (nav.restoring === true) {
-            // Keep one additional press until the current async restoration ends.
             window.__socialAppAndroidBackPending = true;
             return "QUEUED";
         }
 
+        const currentScreen = nav.current?.screen || history.state?.appScreen || "";
         const previous = window.getSocialAppPreviousNavigationState(nav);
-        if (!previous?.screen || !nav.current?.screen) return "NO_PREVIOUS";
+        if (!previous?.screen || !currentScreen) return "NO_PREVIOUS";
 
-        // Each real screen transition already pushed its destination with
-        // navigateToScreen(). Traverse that existing entry exactly once.
-        // Never replace/push synthetic entries immediately before Back.
-        if (history.state?.appScreen === nav.current.screen) {
-            history.back();
+        // Use the same screen-specific close routines as the visible arrow
+        // buttons. These routines perform their own cleanup before traversing
+        // the existing History entry. Do not call history.back() a second time.
+        const arrowBackHandlers = {
+            chatScreen: () => window.closeChat?.(),
+            inboxScreen: () => window.closeInbox?.(),
+            commentsScreen: () => window.closeComments?.()
+        };
+        const arrowBack = arrowBackHandlers[currentScreen];
+        if (arrowBack) {
+            const result = arrowBack();
+            if (result === false) return "BUSY";
             return "TRAVERSING";
         }
 
-        // A mounted overlay may own the current history entry. If it is still
-        // within the same authenticated document, Back should close that
-        // overlay first; the popstate controller handles its state.
+        // Other screens retain the central navigation restoration path.
+        // Their own popstate-specific cleanup remains in the existing listener.
         if (history.state && typeof history.state === "object") {
             history.back();
             return "TRAVERSING";
         }
-
         return "NO_PREVIOUS";
     } catch (error) {
         console.warn("Android Back traversal failed:", error);
