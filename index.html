@@ -61031,8 +61031,11 @@ window.__socialAppAndroidBackground = function () {
 };
 
 window.__socialAppAndroidResume = function () {
-    if (document.visibilityState === "hidden") return "STILL_HIDDEN";
-    const result = window.__socialAppRecoverBackNavigationAfterResume?.();
+    // MainActivity.onResume() is the authoritative foreground signal for
+    // Android WebView. Some Android WebView versions keep visibilityState
+    // as "hidden" briefly after the Activity has resumed, so do not let that
+    // stale browser value block native resume recovery.
+    const result = window.__socialAppRecoverBackNavigationAfterResume?.(true);
     return result || "READY";
 };
 
@@ -61040,9 +61043,12 @@ window.__socialAppAndroidResume = function () {
 // If that happens during an async popstate restore, the in-memory restoring
 // flag can survive the pause and block every later Back press. Only recover a
 // lock that was already active when the document was backgrounded.
-window.__socialAppRecoverBackNavigationAfterResume = function () {
+window.__socialAppRecoverBackNavigationAfterResume = function (fromNativeResume) {
     try {
-        if (document.visibilityState === "hidden") return "HIDDEN";
+        // Browser lifecycle events must respect visibilityState. A direct
+        // MainActivity.onResume() call is authoritative and may bypass a
+        // stale "hidden" value reported by Android WebView.
+        if (!fromNativeResume && document.visibilityState === "hidden") return "HIDDEN";
         const nav = window.appNavigation;
         const backgroundedAt = Number(window.__socialAppBackgroundedAt) || 0;
         if (!nav) return "NO_NAV";
@@ -61158,8 +61164,6 @@ window.prepareAndroidBackNavigation = function () {
     }
 };
 
-window.__socialAppAndroidBackWatchToken = 0;
-
 window.handleAndroidBack = function () {
     try {
         const nav = window.appNavigation;
@@ -61171,50 +61175,10 @@ window.handleAndroidBack = function () {
 
         const currentScreen = nav.current?.screen || history.state?.appScreen || "";
         if (!currentScreen) return "NO_PREVIOUS";
-        const previous = window.getSocialAppPreviousNavigationState(nav);
-        if (!previous?.screen) return "NO_PREVIOUS";
 
-        // WebView on some Android devices can accept history.back() but fail
-        // to deliver the corresponding popstate after the app resumes. Keep
-        // the normal browser-history path first; only use the existing screen
-        // restoration routine if no traversal is observed.
-        const token = ++window.__socialAppAndroidBackWatchToken;
-        const historyStateBefore = history.state?.appScreen || "";
-        const restoreFallback = () => {
-            if (token !== window.__socialAppAndroidBackWatchToken) return;
-            if (document.visibilityState === "hidden") return;
-            if (nav.restoring === true) return;
-            // The browser may already have moved its history pointer without
-            // dispatching popstate. The in-app screen mirror is the reliable
-            // test for whether visual restoration is still required.
-            if ((nav.current?.screen || "") !== currentScreen) return;
-
-            // No popstate arrived and the browser entry is still the same.
-            // Restore the previous mounted screen directly, without reloading
-            // the document or rebuilding the application.
-            nav.restoring = true;
-            window.__socialAppNavigationRestoreStartedAt = Date.now();
-            Promise.resolve(window.restoreNavigationState(previous))
-                .then(() => {
-                    if (token !== window.__socialAppAndroidBackWatchToken) return;
-                    if (Array.isArray(nav.stack) && nav.stack.length) nav.stack.pop();
-                    const restored = nav.current || previous;
-                    history.replaceState({
-                        ...(history.state || {}),
-                        appScreen: restored.screen || previous.screen,
-                        data: { ...(restored.data || previous.data || {}) },
-                        scrollY: Number(restored.scrollY ?? previous.scrollY) || 0
-                    }, "", "#" + (restored.screen || previous.screen));
-                })
-                .catch(error => console.warn("Android direct Back restoration failed:", error))
-                .finally(() => {
-                    nav.restoring = false;
-                    window.__socialAppNavigationRestoreStartedAt = 0;
-                    window.__notifyAndroidBackNavigationComplete?.();
-                });
-        };
-
-        // Chat, Inbox and Comments retain their established cleanup routines.
+        // Run screen-specific close routines first. Chat has a safe source
+        // fallback even if WebView's browser history and navigation mirror
+        // became temporarily unsynchronised during background/resume.
         const arrowBackHandlers = {
             chatScreen: () => window.closeChat?.(),
             inboxScreen: () => window.closeInbox?.(),
@@ -61224,21 +61188,19 @@ window.handleAndroidBack = function () {
         if (arrowBack) {
             const result = arrowBack();
             if (result === false) return "BUSY";
-        } else {
-            if (!history.state || typeof history.state !== "object") return "NO_PREVIOUS";
-            history.back();
+            return "TRAVERSING";
         }
 
-        // A genuine popstate cancels this fallback at the start of the main
-        // listener. The delay allows normal WebView history dispatch to win.
-        setTimeout(() => {
-            if ((history.state?.appScreen || "") === historyStateBefore) {
-                restoreFallback();
-            } else {
-                restoreFallback();
-            }
-        }, 1200);
-        return "TRAVERSING";
+        const previous = window.getSocialAppPreviousNavigationState(nav);
+        if (!previous?.screen) return "NO_PREVIOUS";
+
+        // Other screens retain the central navigation restoration path.
+        // Their own popstate-specific cleanup remains in the existing listener.
+        if (history.state && typeof history.state === "object") {
+            history.back();
+            return "TRAVERSING";
+        }
+        return "NO_PREVIOUS";
     } catch (error) {
         console.warn("Android Back traversal failed:", error);
         return "ERROR: " + String(error);
@@ -61252,10 +61214,6 @@ window.handleAndroidBack = function () {
 window.addEventListener(
     "popstate",
     async function (event) {
-
-        // A real browser traversal wins; cancel any Android-only fallback.
-        window.__socialAppAndroidBackWatchToken =
-            (window.__socialAppAndroidBackWatchToken || 0) + 1;
 
         // A traversal consumes the prepared foreground Back entry. The next
         // foreground transition may prepare a fresh pair for the new screen.
