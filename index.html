@@ -61022,11 +61022,22 @@ window.__socialAppNavigationRestoreStartedAt = 0;
 window.__socialAppAndroidBackPending = false;
 window.__socialAppAndroidBackDrainScheduled = false;
 window.__socialAppBackgroundedAt = 0;
+window.__socialAppRestoreWasActiveAtBackground = false;
+window.__socialAppRecoveryReplayPending = false;
+
+// Record whether an asynchronous screen restore was actually in progress
+// when Android sent the app to the background. This avoids relying only on
+// timestamps, which can race with WebView lifecycle callbacks.
+window.__socialAppMarkBackground = function () {
+    window.__socialAppBackgroundedAt = Date.now();
+    window.__socialAppRestoreWasActiveAtBackground =
+        window.appNavigation?.restoring === true;
+};
 
 // Native Android lifecycle callbacks are more reliable than visibilitychange
 // alone in WebView. MainActivity marks the exact pause/resume boundary here.
 window.__socialAppAndroidBackground = function () {
-    window.__socialAppBackgroundedAt = Date.now();
+    window.__socialAppMarkBackground();
     return "BACKGROUND_RECORDED";
 };
 
@@ -61101,37 +61112,49 @@ window.__socialAppRecoverBackNavigationAfterResume = function () {
 
         if (nav.restoring === true && backgroundedAt > 0) {
             const restoreStartedAt = Number(window.__socialAppNavigationRestoreStartedAt) || 0;
+            const restoreWasActive =
+                window.__socialAppRestoreWasActiveAtBackground === true ||
+                (!restoreStartedAt || restoreStartedAt <= backgroundedAt);
 
-            // A restore that was already active when Android backgrounded the
-            // WebView may have been suspended before its finally block ran.
-            // Release only that stale lock and replay its queued destination.
-            if (!restoreStartedAt || restoreStartedAt <= backgroundedAt) {
-                console.warn("Recovering SocialApp navigation lock left active during Android backgrounding.");
+            // Recover only a restore that was already running at the moment
+            // Android backgrounded WebView. A newer foreground restore remains
+            // protected and is allowed to finish normally.
+            if (restoreWasActive) {
+                console.warn("Recovering SocialApp navigation restore interrupted by Android backgrounding.");
                 nav.restoring = false;
                 window.__socialAppNavigationRestoreStartedAt = 0;
                 window.__socialAppAndroidBackPreparedFor = null;
+                window.__socialAppRestoreWasActiveAtBackground = false;
+                window.__socialAppBackgroundedAt = 0;
 
                 const queued = window.__socialAppQueuedPopState;
                 if (queued) {
                     window.__socialAppQueuedPopState = null;
+                    window.__socialAppRecoveryReplayPending = true;
                     Promise.resolve().then(() => {
-                        window.dispatchEvent(new PopStateEvent("popstate", { state: queued.state }));
+                        try {
+                            window.dispatchEvent(new PopStateEvent("popstate", { state: queued.state }));
+                        } finally {
+                            // popstate's async handler sets nav.restoring before
+                            // its first await, so readiness can safely resume.
+                            window.__socialAppRecoveryReplayPending = false;
+                        }
                     });
+                    return "RECOVERED_REPLAYING";
                 }
-                window.__socialAppBackgroundedAt = 0;
+
                 window.__notifyAndroidBackNavigationComplete?.();
                 return "RECOVERED";
             }
 
-            // IMPORTANT: keep the background timestamp while a newer restore
-            // is genuinely running. Clearing it here makes every later resume
-            // check lose the evidence needed to recover a suspended lock.
+            // A restore that began after the background marker is not stale.
             return "BUSY";
         }
 
-        // Clear the timestamp only after there is no active restore to recover.
+        // No active restore remains. Clear all lifecycle markers.
         window.__socialAppBackgroundedAt = 0;
-        return "READY";
+        window.__socialAppRestoreWasActiveAtBackground = false;
+        return nav.restoring === true ? "BUSY" : "READY";
     } catch (error) {
         console.warn("Android resume navigation recovery failed:", error);
         return "ERROR: " + String(error);
@@ -61140,7 +61163,7 @@ window.__socialAppRecoverBackNavigationAfterResume = function () {
 
 document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") {
-        window.__socialAppBackgroundedAt = Date.now();
+        window.__socialAppMarkBackground?.();
         return;
     }
     // Wait one task so WebView has completed its foreground lifecycle before
@@ -61210,6 +61233,7 @@ window.prepareAndroidBackNavigation = function () {
         // Also run recovery when called directly by MainActivity.onResume().
         window.__socialAppRecoverBackNavigationAfterResume?.();
         const nav = window.appNavigation;
+        if (window.__socialAppRecoveryReplayPending === true) return "BUSY";
         if (!nav || !nav.current?.screen) return "BUSY";
         if (nav.restoring === true) return "BUSY";
         const previous = window.getSocialAppPreviousNavigationState(nav);
