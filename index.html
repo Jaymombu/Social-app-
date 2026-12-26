@@ -61101,12 +61101,15 @@ window.__socialAppRecoverBackNavigationAfterResume = function () {
 
         if (nav.restoring === true && backgroundedAt > 0) {
             const restoreStartedAt = Number(window.__socialAppNavigationRestoreStartedAt) || 0;
+
+            // A restore that was already active when Android backgrounded the
+            // WebView may have been suspended before its finally block ran.
+            // Release only that stale lock and replay its queued destination.
             if (!restoreStartedAt || restoreStartedAt <= backgroundedAt) {
                 console.warn("Recovering SocialApp navigation lock left active during Android backgrounding.");
                 nav.restoring = false;
                 window.__socialAppNavigationRestoreStartedAt = 0;
                 window.__socialAppAndroidBackPreparedFor = null;
-                window.__socialAppBackgroundedAt = 0;
 
                 const queued = window.__socialAppQueuedPopState;
                 if (queued) {
@@ -61115,13 +61118,20 @@ window.__socialAppRecoverBackNavigationAfterResume = function () {
                         window.dispatchEvent(new PopStateEvent("popstate", { state: queued.state }));
                     });
                 }
+                window.__socialAppBackgroundedAt = 0;
                 window.__notifyAndroidBackNavigationComplete?.();
                 return "RECOVERED";
             }
+
+            // IMPORTANT: keep the background timestamp while a newer restore
+            // is genuinely running. Clearing it here makes every later resume
+            // check lose the evidence needed to recover a suspended lock.
+            return "BUSY";
         }
 
+        // Clear the timestamp only after there is no active restore to recover.
         window.__socialAppBackgroundedAt = 0;
-        return nav.restoring === true ? "BUSY" : "READY";
+        return "READY";
     } catch (error) {
         console.warn("Android resume navigation recovery failed:", error);
         return "ERROR: " + String(error);
