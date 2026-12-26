@@ -61031,24 +61031,58 @@ window.__socialAppAndroidBackground = function () {
 };
 
 window.__socialAppAndroidResume = function () {
-    // MainActivity.onResume() is the authoritative foreground signal for
-    // Android WebView. Some Android WebView versions keep visibilityState
-    // as "hidden" briefly after the Activity has resumed, so do not let that
-    // stale browser value block native resume recovery.
-    const result = window.__socialAppRecoverBackNavigationAfterResume?.(true);
-    return result || "READY";
+    // Android can call onResume before WebView has changed visibilityState.
+    // Wait for the document to become visible, then recover and prepare Back
+    // before the user needs to press it. This is a bounded readiness handshake,
+    // not a navigation timeout or a history fallback.
+    if (window.__socialAppAndroidResumeCheck) {
+        clearTimeout(window.__socialAppAndroidResumeCheck);
+        window.__socialAppAndroidResumeCheck = null;
+    }
+
+    let attempts = 0;
+    const finishResume = function () {
+        if (document.visibilityState === "hidden" && attempts < 30) {
+            attempts += 1;
+            window.__socialAppAndroidResumeCheck = setTimeout(finishResume, 100);
+            return;
+        }
+
+        window.__socialAppAndroidResumeCheck = null;
+        if (document.visibilityState === "hidden") {
+            console.warn("Android resume: WebView did not become visible in time.");
+            return;
+        }
+
+        const result = window.__socialAppRecoverBackNavigationAfterResume?.();
+        const readiness = window.prepareAndroidBackNavigation?.();
+        window.__socialAppAndroidResumeReady = true;
+        // Tell the native Activity that WebView is visible and navigation
+        // recovery has completed. This lets Java safely release a Back press
+        // received during the resume transition.
+        try {
+            window.AndroidSecure?.onAndroidResumeReady?.();
+        } catch (nativeReadyError) {
+            console.warn("Native resume-ready callback failed:", nativeReadyError);
+        }
+        // Release one Android Back press that arrived during the brief
+        // foreground-visibility transition, after navigation is ready.
+        window.__notifyAndroidBackNavigationComplete?.();
+        console.log("Android resume ready:", result || "READY", readiness || "NO_READINESS_HANDLER");
+    };
+
+    window.__socialAppAndroidResumeReady = false;
+    Promise.resolve().then(finishResume);
+    return "RESUME_RECOVERY_SCHEDULED";
 };
 
 // Android WebView can suspend JavaScript while the app is in the background.
 // If that happens during an async popstate restore, the in-memory restoring
 // flag can survive the pause and block every later Back press. Only recover a
 // lock that was already active when the document was backgrounded.
-window.__socialAppRecoverBackNavigationAfterResume = function (fromNativeResume) {
+window.__socialAppRecoverBackNavigationAfterResume = function () {
     try {
-        // Browser lifecycle events must respect visibilityState. A direct
-        // MainActivity.onResume() call is authoritative and may bypass a
-        // stale "hidden" value reported by Android WebView.
-        if (!fromNativeResume && document.visibilityState === "hidden") return "HIDDEN";
+        if (document.visibilityState === "hidden") return "HIDDEN";
         const nav = window.appNavigation;
         const backgroundedAt = Number(window.__socialAppBackgroundedAt) || 0;
         if (!nav) return "NO_NAV";
@@ -61166,6 +61200,13 @@ window.prepareAndroidBackNavigation = function () {
 
 window.handleAndroidBack = function () {
     try {
+        // Do not issue history.back() while Android is still bringing WebView
+        // to the foreground. Queue exactly one press; resume recovery drains it.
+        if (document.visibilityState === "hidden") {
+            window.__socialAppAndroidBackPending = true;
+            return "QUEUED";
+        }
+
         const nav = window.appNavigation;
         if (!nav) return "BUSY";
         if (nav.restoring === true) {
@@ -61233,7 +61274,12 @@ window.addEventListener(
         // Browser history cannot be physically truncated by the History API.
         // Instead, entries from a previous auth epoch are safely re-anchored
         // to Home before any screen restoration can expose their old DOM/state.
-        if (event.state?.__socialAppHistoryEpoch !== window.__socialAppHistoryEpoch) {
+        // Older in-app history entries created before the epoch marker was
+        // introduced are still valid. Reject only entries explicitly marked
+        // with a different epoch; treating an absent marker as stale sends
+        // normal Back navigation to Home instead of the previous screen.
+        if (event.state?.__socialAppHistoryEpoch &&
+            event.state.__socialAppHistoryEpoch !== window.__socialAppHistoryEpoch) {
             console.warn("Ignoring stale SocialApp navigation history entry.");
             const safeRoot = {
                 appScreen: "app", data: {}, scrollY: 0,
