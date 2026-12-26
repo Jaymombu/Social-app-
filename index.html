@@ -61450,6 +61450,26 @@ window.addEventListener(
         window.appNavigation.restoring = true;
         window.__socialAppNavigationRestoreStartedAt = Date.now();
 
+        // Consume the matching mirror-stack entry whenever browser Back
+        // reaches the central restoration controller. Otherwise the same
+        // Profile/Settings entry remains on top and later Back presses repeat.
+        try {
+            const backStack = window.appNavigation?.stack;
+            const destination = event.state;
+            if (Array.isArray(backStack) && backStack.length && destination?.appScreen) {
+                const last = backStack[backStack.length - 1];
+                const sameScreen = last?.screen === destination.appScreen;
+                const identityKeys = ["userId", "postId", "conversationId", "groupId", "storyId"];
+                const sameIdentity = identityKeys.every((key) =>
+                    last?.data?.[key] == null || destination?.data?.[key] == null ||
+                    String(last.data[key]) === String(destination.data[key])
+                );
+                if (sameScreen && sameIdentity) backStack.pop();
+            }
+        } catch (backStackSyncError) {
+            console.warn("Android Back stack synchronization failed:", backStackSyncError);
+        }
+
         try {
 
             // =================================================
