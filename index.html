@@ -60011,11 +60011,34 @@ if (
         try {
             const existingInbox = document.getElementById("inboxScreen");
             if (existingInbox && existingInbox.children.length) {
-                showScreen("inboxScreen", "block");
+                // A chat and the inbox are separate mounted roots. Calling
+                // showScreen() alone can reveal the inbox without hiding the
+                // old chat root, leaving the conversation header layered over
+                // the inbox (the Android screenshot symptom). Use the shared
+                // exclusive-screen helper so exactly one root remains visible.
+                if (!revealMountedScreen("inboxScreen", "block")) {
+                    throw new Error("Could not reveal inbox screen");
+                }
             } else if (typeof window.openInbox === "function") {
                 await window.openInbox(false);
+                // openInbox may reuse a previously mounted chat root. Enforce
+                // the same exclusive visibility after its async render.
+                if (document.getElementById("inboxScreen")) {
+                    revealMountedScreen("inboxScreen", "block");
+                }
             } else {
                 showScreen("inboxScreen");
+            }
+
+            // The inbox is no longer the active conversation. Clear chat-only
+            // viewport styling without rebuilding the inbox or its message list.
+            document.body.classList.remove("chat-screen-active");
+            const staleChat = document.getElementById("chatScreen");
+            if (staleChat && staleChat !== existingInbox) {
+                staleChat.style.setProperty("display", "none", "important");
+                staleChat.style.setProperty("visibility", "hidden", "important");
+                staleChat.style.setProperty("opacity", "0", "important");
+                staleChat.style.setProperty("pointer-events", "none", "important");
             }
 
             return true;
