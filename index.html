@@ -61244,6 +61244,54 @@ window.prepareAndroidBackNavigation = function () {
     }
 };
 
+// WebView can occasionally accept history.back() without delivering the
+// matching popstate after the app has been backgrounded and resumed. Keep a
+// single guarded recovery for that case, using the app's already-recorded
+// previous screen and the existing central popstate restoration controller.
+window.__cancelSocialAppAndroidBackFallback = function () {
+    if (window.__socialAppAndroidBackFallbackTimer) {
+        clearTimeout(window.__socialAppAndroidBackFallbackTimer);
+        window.__socialAppAndroidBackFallbackTimer = null;
+    }
+};
+
+window.__scheduleSocialAppAndroidBackFallback = function (currentScreen, previous) {
+    window.__cancelSocialAppAndroidBackFallback?.();
+    if (!previous?.screen) return;
+
+    window.__socialAppAndroidBackFallbackTimer = setTimeout(function () {
+        window.__socialAppAndroidBackFallbackTimer = null;
+        const nav = window.appNavigation;
+        if (!nav || nav.restoring === true) return;
+
+        // A real popstate already changed the active screen; never replay it.
+        if (nav.current?.screen && nav.current.screen !== currentScreen) return;
+
+        const targetState = {
+            appScreen: previous.screen,
+            data: { ...(previous.data || {}) },
+            scrollY: Number(previous.scrollY) || 0,
+            __socialAppHistoryEpoch: window.__socialAppHistoryEpoch
+        };
+
+        try {
+            // Re-anchor the current WebView history entry before dispatching
+            // the same event consumed by the normal restoration controller.
+            history.replaceState(
+                targetState,
+                "",
+                location.pathname + location.search + "#" + encodeURIComponent(previous.screen)
+            );
+            window.__socialAppAndroidBackFallbackDispatch = true;
+            window.dispatchEvent(new PopStateEvent("popstate", { state: targetState }));
+        } catch (fallbackError) {
+            window.__socialAppAndroidBackFallbackDispatch = false;
+            console.warn("Android Back fallback restoration failed:", fallbackError);
+            try { window.AndroidSecure?.onBackNavigationComplete?.(); } catch (_) {}
+        }
+    }, 1100);
+};
+
 window.handleAndroidBack = function () {
     try {
         // Do not issue history.back() while Android is still bringing WebView
@@ -61262,10 +61310,11 @@ window.handleAndroidBack = function () {
 
         const currentScreen = nav.current?.screen || history.state?.appScreen || "";
         if (!currentScreen) return "NO_PREVIOUS";
+        const previous = window.getSocialAppPreviousNavigationState(nav);
+        if (!previous?.screen) return "NO_PREVIOUS";
 
-        // Run screen-specific close routines first. Chat has a safe source
-        // fallback even if WebView's browser history and navigation mirror
-        // became temporarily unsynchronised during background/resume.
+        // Run screen-specific close routines first; all of them ultimately
+        // use the same central popstate restoration controller.
         const arrowBackHandlers = {
             chatScreen: () => window.closeChat?.(),
             inboxScreen: () => window.closeInbox?.(),
@@ -61275,16 +61324,14 @@ window.handleAndroidBack = function () {
         if (arrowBack) {
             const result = arrowBack();
             if (result === false) return "BUSY";
+            window.__scheduleSocialAppAndroidBackFallback(currentScreen, previous);
             return "TRAVERSING";
         }
 
-        const previous = window.getSocialAppPreviousNavigationState(nav);
-        if (!previous?.screen) return "NO_PREVIOUS";
-
         // Other screens retain the central navigation restoration path.
-        // Their own popstate-specific cleanup remains in the existing listener.
         if (history.state && typeof history.state === "object") {
             history.back();
+            window.__scheduleSocialAppAndroidBackFallback(currentScreen, previous);
             return "TRAVERSING";
         }
         return "NO_PREVIOUS";
@@ -61301,6 +61348,11 @@ window.handleAndroidBack = function () {
 window.addEventListener(
     "popstate",
     async function (event) {
+
+        // Any real or fallback popstate proves that this Back request reached
+        // the restoration controller. Cancel its watchdog before restoring.
+        window.__cancelSocialAppAndroidBackFallback?.();
+        window.__socialAppAndroidBackFallbackDispatch = false;
 
         // A traversal consumes the prepared foreground Back entry. The next
         // foreground transition may prepare a fresh pair for the new screen.
