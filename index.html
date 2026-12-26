@@ -61031,47 +61031,59 @@ window.__socialAppAndroidBackground = function () {
 };
 
 window.__socialAppAndroidResume = function () {
-    // Android can call onResume before WebView has changed visibilityState.
-    // Wait for the document to become visible, then recover and prepare Back
-    // before the user needs to press it. This is a bounded readiness handshake,
-    // not a navigation timeout or a history fallback.
+    // Do not tell Android that Back is ready until the document is visible
+    // AND the existing asynchronous screen restoration has released its lock.
     if (window.__socialAppAndroidResumeCheck) {
         clearTimeout(window.__socialAppAndroidResumeCheck);
         window.__socialAppAndroidResumeCheck = null;
     }
 
+    window.__socialAppAndroidResumeReady = false;
     let attempts = 0;
+    const maxAttempts = 120; // 12 seconds; no page reload or forced navigation.
+
     const finishResume = function () {
-        if (document.visibilityState === "hidden" && attempts < 30) {
-            attempts += 1;
-            window.__socialAppAndroidResumeCheck = setTimeout(finishResume, 100);
+        if (document.visibilityState === "hidden") {
+            if (attempts++ < maxAttempts) {
+                window.__socialAppAndroidResumeCheck = setTimeout(finishResume, 100);
+            } else {
+                window.__socialAppAndroidResumeCheck = null;
+                console.warn("Android resume: WebView is still hidden; native Back remains queued.");
+            }
+            return;
+        }
+
+        const recovery = window.__socialAppRecoverBackNavigationAfterResume?.();
+        const readiness = window.prepareAndroidBackNavigation?.();
+        const nav = window.appNavigation;
+
+        // BUSY means the real popstate restoration is still running. Keep
+        // waiting; never release Java's Back queue on a BUSY/ERROR result.
+        const ready = !nav?.restoring &&
+            (readiness === "READY" || readiness === "NO_PREVIOUS") &&
+            recovery !== "ERROR" && recovery !== "HIDDEN";
+
+        if (!ready) {
+            if (attempts++ < maxAttempts) {
+                window.__socialAppAndroidResumeCheck = setTimeout(finishResume, 100);
+            } else {
+                window.__socialAppAndroidResumeCheck = null;
+                console.warn("Android resume: navigation did not become ready; Back remains queued.", recovery, readiness);
+            }
             return;
         }
 
         window.__socialAppAndroidResumeCheck = null;
-        if (document.visibilityState === "hidden") {
-            console.warn("Android resume: WebView did not become visible in time.");
-            return;
-        }
-
-        const result = window.__socialAppRecoverBackNavigationAfterResume?.();
-        const readiness = window.prepareAndroidBackNavigation?.();
         window.__socialAppAndroidResumeReady = true;
-        // Tell the native Activity that WebView is visible and navigation
-        // recovery has completed. This lets Java safely release a Back press
-        // received during the resume transition.
         try {
             window.AndroidSecure?.onAndroidResumeReady?.();
         } catch (nativeReadyError) {
             console.warn("Native resume-ready callback failed:", nativeReadyError);
         }
-        // Release one Android Back press that arrived during the brief
-        // foreground-visibility transition, after navigation is ready.
         window.__notifyAndroidBackNavigationComplete?.();
-        console.log("Android resume ready:", result || "READY", readiness || "NO_READINESS_HANDLER");
+        console.log("Android resume ready:", recovery || "READY", readiness || "NO_READINESS_HANDLER");
     };
 
-    window.__socialAppAndroidResumeReady = false;
     Promise.resolve().then(finishResume);
     return "RESUME_RECOVERY_SCHEDULED";
 };
