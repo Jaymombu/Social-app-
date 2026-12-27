@@ -57018,6 +57018,41 @@ window.appNavigation = window.appNavigation || {
     initialized: false
 };
 
+// Keep a bounded in-memory history of the last 20 screens. The actual screen
+// elements remain mounted in the WebView; these entries preserve the exact
+// destination, identity data and scroll offset needed to reveal each screen
+// again without rebuilding the whole app.
+window.SOCIALAPP_NAVIGATION_MEMORY_LIMIT = 20;
+window.pushSocialAppNavigationSnapshot = function (state) {
+    const nav = window.appNavigation;
+    if (!nav || !state?.screen) return null;
+    if (!Array.isArray(nav.stack)) nav.stack = [];
+
+    const snapshot = {
+        screen: String(state.screen),
+        data: { ...(state.data || {}) },
+        scrollY: Math.max(0, Number(state.scrollY) || 0),
+        timestamp: Number(state.timestamp) || Date.now(),
+        savedAt: Date.now()
+    };
+
+    nav.stack.push(snapshot);
+    const limit = window.SOCIALAPP_NAVIGATION_MEMORY_LIMIT;
+    if (nav.stack.length > limit) {
+        nav.stack.splice(0, nav.stack.length - limit);
+    }
+    return snapshot;
+};
+
+// Normalize any stack that existed before this controller was installed.
+if (Array.isArray(window.appNavigation.stack) &&
+    window.appNavigation.stack.length > window.SOCIALAPP_NAVIGATION_MEMORY_LIMIT) {
+    window.appNavigation.stack.splice(
+        0,
+        window.appNavigation.stack.length - window.SOCIALAPP_NAVIGATION_MEMORY_LIMIT
+    );
+}
+
 
 // AUTH-BOUND NAVIGATION HISTORY: entries created by an earlier login/session
 // must never resurrect screens from another account or an abandoned app state.
@@ -58399,23 +58434,14 @@ window.navigateToScreen = function (
 
     if (previous) {
 
-        navigation.stack.push({
-
-            screen:
-                previous.screen,
-
-            data: {
-                ...(previous.data || {})
-            },
-
-            scrollY:
-                previous.scrollY || 0,
-
-            timestamp:
-                previous.timestamp ||
-                Date.now()
+        // Capture the live scroll position at the moment this screen is left,
+        // rather than relying on an older scrollY value from its first visit.
+        window.pushSocialAppNavigationSnapshot({
+            screen: previous.screen,
+            data: previous.data || {},
+            scrollY: currentScrollY,
+            timestamp: previous.timestamp || Date.now()
         });
-
 
         console.log(
             "📚 NAVIGATION STACK PUSH:",
@@ -58753,9 +58779,9 @@ window.restoreNavigationState =
                 scrollY: currentScrollY
             };
 
-            navigation.stack.push({
+            window.pushSocialAppNavigationSnapshot({
                 screen: returnState.screen,
-                data: { ...(returnState.data || {}) },
+                data: returnState.data || {},
                 scrollY: returnState.scrollY || 0,
                 timestamp: Date.now()
             });
@@ -61181,29 +61207,15 @@ window.addEventListener("pageshow", function () {
 // restored must not be discarded. Keep at most one pending press, then run it
 // after the active popstate restoration has completely finished.
 window.__notifyAndroidBackNavigationComplete = function () {
-    // Release the native Back lock only after the popstate screen restore has
-    // finished. This prevents a rapid second hardware press from traversing
-    // another history entry while the first destination is still loading.
+    // MainActivity owns the counted hardware-Back queue. Notify it only after
+    // the current screen restoration has completed; do not independently
+    // replay a JavaScript boolean queue, which could merge rapid presses or
+    // cause two Back traversals to run at the same time.
+    window.__socialAppAndroidBackPending = false;
     try {
         window.AndroidSecure?.onBackNavigationComplete?.();
     } catch (nativeBackNotifyError) {
         console.warn("Native Back completion notification failed:", nativeBackNotifyError);
-    }
-
-    if (window.__socialAppAndroidBackPending &&
-        !window.__socialAppAndroidBackDrainScheduled) {
-        window.__socialAppAndroidBackDrainScheduled = true;
-        Promise.resolve().then(function () {
-            window.__socialAppAndroidBackDrainScheduled = false;
-            if (!window.__socialAppAndroidBackPending) return;
-            if (window.appNavigation?.restoring === true) return;
-
-            window.__socialAppAndroidBackPending = false;
-            const result = window.handleAndroidBack?.();
-            if (result === "BUSY" || result === "QUEUED") {
-                window.__socialAppAndroidBackPending = true;
-            }
-        });
     }
 };
 
@@ -61237,7 +61249,11 @@ window.prepareAndroidBackNavigation = function () {
         if (!nav || !nav.current?.screen) return "BUSY";
         if (nav.restoring === true) return "BUSY";
         const previous = window.getSocialAppPreviousNavigationState(nav);
-        return previous?.screen ? "READY" : "NO_PREVIOUS";
+        if (previous?.screen) return "READY";
+        const historyState = history.state;
+        return historyState?.appScreen && historyState.appScreen !== "app"
+            ? "READY"
+            : "NO_PREVIOUS";
     } catch (error) {
         console.warn("Android Back readiness check failed:", error);
         return "ERROR: " + String(error);
@@ -61297,14 +61313,12 @@ window.handleAndroidBack = function () {
         // Do not issue history.back() while Android is still bringing WebView
         // to the foreground. Queue exactly one press; resume recovery drains it.
         if (document.visibilityState === "hidden") {
-            window.__socialAppAndroidBackPending = true;
             return "QUEUED";
         }
 
         const nav = window.appNavigation;
         if (!nav) return "BUSY";
         if (nav.restoring === true) {
-            window.__socialAppAndroidBackPending = true;
             return "QUEUED";
         }
 
