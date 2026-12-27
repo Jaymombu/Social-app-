@@ -31974,40 +31974,52 @@ window.profileNavigationUserId =
             };
 
 
-            history.replaceState(
+            const previousEntry = {
+                ...(state || {}),
+                appScreen: "profileScreen",
+                data: { ...(state?.data || {}), userId, name: profileName,
+                    tab: window.currentProfileTab || "posts" },
+                scrollY: getProfileScrollY(),
+                scrollElement: "#profileScrollContainer"
+            };
+
+            // Each profile tab is a real in-app history entry. Android Back
+            // therefore moves Photos -> Posts (or Videos -> Photos) without
+            // leaving the profile or jumping to another screen.
+            history.pushState(
                 {
-                    ...state,
-                    data
+                    ...(state || {}),
+                    appScreen: "profileScreen",
+                    data,
+                    scrollY: getProfileScrollY(),
+                    scrollElement: "#profileScrollContainer",
+                    __socialAppProfileTabEntry: true
                 },
                 "",
-                location.href
+                location.pathname + location.search + "#profile-" + tabName
             );
 
-
-            if (
-                window.appNavigation
-            ) {
-
+            if (window.appNavigation) {
+                if (!Array.isArray(window.appNavigation.stack)) {
+                    window.appNavigation.stack = [];
+                }
+                window.appNavigation.stack.push({
+                    screen: "profileScreen",
+                    data: previousEntry.data,
+                    scrollY: previousEntry.scrollY,
+                    scrollElement: previousEntry.scrollElement,
+                    timestamp: Date.now()
+                });
                 window.appNavigation.current = {
-
-                    screen:
-                        "profileScreen",
-
+                    screen: "profileScreen",
                     data,
-
-                    scrollY:
-                        getProfileScrollY(),
-
-                    timestamp:
-                        Date.now()
+                    scrollY: getProfileScrollY(),
+                    scrollElement: "#profileScrollContainer",
+                    timestamp: Date.now()
                 };
-
-
                 sessionStorage.setItem(
                     "appNavigationState",
-                    JSON.stringify(
-                        window.appNavigation.current
-                    )
+                    JSON.stringify(window.appNavigation.current)
                 );
             }
         }
@@ -58015,7 +58027,7 @@ window.getNavigationScrollState = function(screen){
   const list=selectors[screen]||[];
   for(const selector of list){
     const el=document.querySelector(selector);
-    if(el && el.scrollHeight>el.clientHeight){
+    if(el && (el.scrollHeight>el.clientHeight || el.scrollTop>0)){
       result.scrollY=Number(el.scrollTop)||0;
       result.scrollElement=selector;
       return result;
@@ -58025,7 +58037,7 @@ window.getNavigationScrollState = function(screen){
   return result;
 };
 
-window.restoreNavigationScroll = function(screen,scrollY){
+window.restoreNavigationScroll = function(screen,scrollY,preferredSelector){
   const y=Math.max(0,Number(scrollY)||0);
   const selectors={
     app:["#posts"],
@@ -58037,13 +58049,16 @@ window.restoreNavigationScroll = function(screen,scrollY){
     profileScreen:["#profileScrollContainer","#profileScroll"],
     profileSettingsScreen:["[data-settings-scroll]",".settings-scroll","#profileSettingsScreen"],
     subscriptionHistorySettingsScreen:["#subscriptionHistorySettingsScreen"],
-    editProfileScreen:["#editProfileScroll"]
+    editProfileScreen:["#editProfileScroll"],
+    languageSettingsScreen:["[data-settings-scroll]","#languageSettingsScreen"],
+    privacySettingsScreen:["[data-settings-scroll]","#privacySettingsScreen"]
   };
   requestAnimationFrame(()=>requestAnimationFrame(()=>{
-    const list=selectors[screen]||[];
+    const list=[...(preferredSelector && preferredSelector!=="window" ? [preferredSelector] : []),...(selectors[screen]||[])];
     let restored=false;
-    for(const selector of list){
-      const el=document.querySelector(selector);
+    for(const selector of [...new Set(list)]){
+      let el=null;
+      try { el=document.querySelector(selector); } catch (_) {}
       if(el){ el.scrollTop=y; restored=true; break; }
     }
     if(!restored) window.scrollTo({top:y,left:0,behavior:"auto"});
@@ -58125,6 +58140,8 @@ window.navigateToScreen = function (
 
     const currentScrollY =
         previousScrollState.scrollY;
+    const currentScrollElement =
+        previousScrollState.scrollElement || "window";
 
 
     // =================================================
@@ -58141,6 +58158,9 @@ window.navigateToScreen = function (
         scrollY:
             currentScrollY,
 
+        scrollElement:
+            currentScrollElement,
+
         sourceScreen:
             previous?.screen || null,
 
@@ -58149,6 +58169,9 @@ window.navigateToScreen = function (
 
         sourceScrollY:
             currentScrollY,
+
+        sourceScrollElement:
+            currentScrollElement,
 
         timestamp:
             Date.now()
@@ -58411,7 +58434,10 @@ window.navigateToScreen = function (
                     nextData,
 
                 scrollY:
-                    currentScrollY
+                    currentScrollY,
+
+                scrollElement:
+                    currentScrollElement
             },
             "",
             "#" + screen
@@ -58440,6 +58466,7 @@ window.navigateToScreen = function (
             screen: previous.screen,
             data: previous.data || {},
             scrollY: currentScrollY,
+            scrollElement: currentScrollElement,
             timestamp: previous.timestamp || Date.now()
         });
 
@@ -58482,7 +58509,10 @@ window.navigateToScreen = function (
                 nextData,
 
             scrollY:
-                currentScrollY
+                currentScrollY,
+
+            scrollElement:
+                currentScrollElement
         },
         "",
         "#" + screen
@@ -58547,6 +58577,7 @@ window.restoreNavigationState =
             screen,
             data: { ...(data || {}) },
             scrollY,
+            scrollElement: state.scrollElement || "window",
             timestamp: Date.now()
         };
         try {
@@ -58558,10 +58589,10 @@ window.restoreNavigationState =
 
     // Restore the exact destination scroll after async lists/rendering settle.
     if (screen !== "app" && typeof window.restoreNavigationScroll === "function") {
-        window.restoreNavigationScroll(screen, scrollY);
+        window.restoreNavigationScroll(screen, scrollY, state.scrollElement);
         [80, 220, 500, 900].forEach(delay => {
             setTimeout(() => {
-                try { window.restoreNavigationScroll(screen, scrollY); } catch (e) {}
+                try { window.restoreNavigationScroll(screen, scrollY, state.scrollElement); } catch (e) {}
             }, delay);
         });
     }
@@ -59350,10 +59381,23 @@ if (
         );
     }
 
-    // Keep the already-mounted profile tab content. Re-running its loader
-    // here used to clear and rebuild the feed every time Back returned from
-    // a child screen, losing loaded media and causing a visible refresh.
-    // A real profile/tab change is handled by the normal tab click handler.
+    // A profile tab is part of browser history. When Back/Forward changes
+    // the tab entry, load only the newly selected tab; if it is already the
+    // mounted tab, preserve its DOM and media without rebuilding it.
+    const previousProfileTab = window.currentProfileTab || "posts";
+    if (previousProfileTab !== tab) {
+        try {
+            if (tab === "photos" && typeof window.loadProfilePhotos === "function") {
+                await window.loadProfilePhotos(userId);
+            } else if (tab === "videos" && typeof window.loadProfileVideos === "function") {
+                await window.loadProfileVideos(userId);
+            } else if (typeof window.loadProfilePosts === "function") {
+                await window.loadProfilePosts(userId);
+            }
+        } catch (tabRestoreError) {
+            console.error("PROFILE TAB HISTORY RESTORE FAILED:", tabRestoreError);
+        }
+    }
 
     // ---------------------------------------------
     // RESTORE PROFILE SCROLL
@@ -61221,18 +61265,22 @@ window.__notifyAndroidBackNavigationComplete = function () {
 
 window.getSocialAppPreviousNavigationState = function (nav) {
     if (!nav) return null;
-    const stackPrevious = Array.isArray(nav.stack) && nav.stack.length
-        ? nav.stack[nav.stack.length - 1] : null;
-    if (stackPrevious?.screen) return stackPrevious;
     const current = nav.current;
+    // The current entry's source fields describe the immediately preceding
+    // screen. Prefer them over the mirror stack, which may lag after a
+    // browser popstate or a screen-specific close routine.
     if (current?.sourceScreen) {
         return {
             screen: current.sourceScreen,
             data: { ...(current.sourceData || {}) },
             scrollY: Number(current.sourceScrollY) || 0,
+            scrollElement: current.sourceScrollElement || "window",
             timestamp: Number(current.timestamp) || Date.now()
         };
     }
+    const stackPrevious = Array.isArray(nav.stack) && nav.stack.length
+        ? nav.stack[nav.stack.length - 1] : null;
+    if (stackPrevious?.screen) return stackPrevious;
     return null;
 };
 
@@ -61264,7 +61312,9 @@ window.prepareAndroidBackNavigation = function () {
 // matching popstate after the app has been backgrounded and resumed. Keep a
 // single guarded recovery for that case, using the app's already-recorded
 // previous screen and the existing central popstate restoration controller.
+window.__socialAppAndroidBackFallbackSequence = 0;
 window.__cancelSocialAppAndroidBackFallback = function () {
+    window.__socialAppAndroidBackFallbackSequence++;
     if (window.__socialAppAndroidBackFallbackTimer) {
         clearTimeout(window.__socialAppAndroidBackFallbackTimer);
         window.__socialAppAndroidBackFallbackTimer = null;
@@ -61274,25 +61324,32 @@ window.__cancelSocialAppAndroidBackFallback = function () {
 window.__scheduleSocialAppAndroidBackFallback = function (currentScreen, previous) {
     window.__cancelSocialAppAndroidBackFallback?.();
     if (!previous?.screen) return;
+    const fallbackSequence = window.__socialAppAndroidBackFallbackSequence;
 
+    // Give WebView enough time to deliver its real popstate. The former 300ms
+    // timer could race the native history traversal and restore the same
+    // destination twice, especially when returning from a profile to chat.
     window.__socialAppAndroidBackFallbackTimer = setTimeout(function () {
         window.__socialAppAndroidBackFallbackTimer = null;
+        if (fallbackSequence !== window.__socialAppAndroidBackFallbackSequence) return;
         const nav = window.appNavigation;
         if (!nav || nav.restoring === true) return;
 
-        // A real popstate already changed the active screen; never replay it.
+        // A real traversal updates history.state before its async restore has
+        // necessarily updated appNavigation.current. Either signal means the
+        // real popstate is already underway; never synthesize a second one.
+        if (history.state?.appScreen && history.state.appScreen !== currentScreen) return;
         if (nav.current?.screen && nav.current.screen !== currentScreen) return;
 
         const targetState = {
             appScreen: previous.screen,
             data: { ...(previous.data || {}) },
             scrollY: Number(previous.scrollY) || 0,
+            scrollElement: previous.scrollElement || "window",
             __socialAppHistoryEpoch: window.__socialAppHistoryEpoch
         };
 
         try {
-            // Re-anchor the current WebView history entry before dispatching
-            // the same event consumed by the normal restoration controller.
             history.replaceState(
                 targetState,
                 "",
@@ -61305,7 +61362,7 @@ window.__scheduleSocialAppAndroidBackFallback = function (currentScreen, previou
             console.warn("Android Back fallback restoration failed:", fallbackError);
             try { window.AndroidSecure?.onBackNavigationComplete?.(); } catch (_) {}
         }
-    }, 300);
+    }, 1200);
 };
 
 window.handleAndroidBack = function () {
@@ -61324,8 +61381,13 @@ window.handleAndroidBack = function () {
 
         const currentScreen = nav.current?.screen || history.state?.appScreen || "";
         if (!currentScreen) return "NO_PREVIOUS";
-        const previous = window.getSocialAppPreviousNavigationState(nav);
-        if (!previous?.screen) return "NO_PREVIOUS";
+        let previous = window.getSocialAppPreviousNavigationState(nav);
+        if (!previous?.screen && currentScreen !== "app") {
+            // A few legacy entry points do not populate the mirror stack.
+            // A non-Home screen must still be closable; Home is the safe root.
+            previous = { screen: "app", data: {}, scrollY: 0, scrollElement: "#posts" };
+        }
+        if (!previous?.screen || currentScreen === "app") return "NO_PREVIOUS";
 
         // Run screen-specific close routines first; all of them ultimately
         // use the same central popstate restoration controller.
