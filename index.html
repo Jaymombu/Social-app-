@@ -7722,7 +7722,37 @@ window.__socialAppRequireMfa = async function() {
     if(!overlay){overlay=document.createElement("div");overlay.id="socialAppMfaLoginGate";document.body.appendChild(overlay);}
     Object.assign(overlay.style,{position:"fixed",inset:"0",zIndex:"2147483647",display:"flex",alignItems:"center",justifyContent:"center",padding:"22px",background:"#000",color:"#fff",fontFamily:"Arial,sans-serif"});
     overlay.innerHTML='<div style="max-width:360px;padding:22px;background:#111;border:1px solid #333;border-radius:14px"><div style="font-size:20px;font-weight:800">Security check unavailable</div><p style="color:#bbb;line-height:1.5">SocialApp could not verify your two-factor status. Your account remains locked until the check succeeds.</p><button id="socialAppMfaRetry" style="padding:12px 16px;border:0;border-radius:9px;background:#8a2be2;color:#fff;font-weight:800">Try again</button></div>';
-    overlay.querySelector("#socialAppMfaRetry").addEventListener("click",()=>{window.__socialAppMfaGatePromise=null;window.__socialAppRequireMfa().then(()=>safeStart()).catch(()=>{});});
+    const retryButton = overlay.querySelector("#socialAppMfaRetry");
+    retryButton.addEventListener("click", async () => {
+      if (retryButton.dataset.retrying === "true") return;
+      retryButton.dataset.retrying = "true";
+      retryButton.disabled = true;
+      retryButton.textContent = "Checking…";
+      retryButton.style.opacity = "0.7";
+
+      // Clear both cached promises. The first belongs to the failed MFA
+      // check; the second may be the startup attempt that stopped when that
+      // check returned false. A retry must create a genuinely fresh check.
+      window.__socialAppMfaGatePromise = null;
+      window.__socialAppStartAfterMfa = null;
+
+      try {
+        const allowed = await window.__socialAppRequireMfa();
+        if (!allowed) return; // A fresh error card (with its own Retry button) is shown.
+        window.__socialAppStartAfterMfa = null;
+        await safeStart();
+      } catch (retryError) {
+        console.error("SocialApp MFA retry failed:", retryError);
+        // Keep the existing card usable if the retry fails before the
+        // normal MFA error handler can replace it.
+        if (document.getElementById("socialAppMfaRetry") === retryButton) {
+          retryButton.disabled = false;
+          retryButton.dataset.retrying = "false";
+          retryButton.textContent = "Try again";
+          retryButton.style.opacity = "1";
+        }
+      }
+    });
     return false;
   }).finally(()=>{if(window.__socialAppMfaVerifiedForSession!==true)window.__socialAppMfaGatePromise=null;});
   return window.__socialAppMfaGatePromise;
