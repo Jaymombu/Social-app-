@@ -58560,6 +58560,15 @@ window.restoreNavigationState =
     const data =
         state.data || {};
 
+    // Keep the selected top-bar destination in sync with the restored
+    // screen. A profile opened from a message reaction can leave profileBtn
+    // highlighted unless the chat/inbox destination explicitly reselects it.
+    if (screen === "chatScreen" || screen === "inboxScreen") {
+        window.setActiveTopButton?.("chatBtn");
+    } else if (screen === "app") {
+        window.setActiveTopButton?.("homeBtn");
+    }
+
     const scrollY =
         Number.isFinite(
             Number(state.scrollY)
@@ -62111,6 +62120,10 @@ window.addEventListener(
                         chatScreen.style.pointerEvents = "auto";
                         chatScreen.style.zIndex = "5000";
                         document.body.classList.add("chat-screen-active");
+                        // This mounted-chat fast path bypasses the normal
+                        // restoreNavigationState() function, so restore the
+                        // Chat tab selection here as well.
+                        window.setActiveTopButton?.("chatBtn");
                         document.getElementById("app")?.style.setProperty("display", "none");
                         window.hideMediaViewerForNavigation();
                         if (typeof window.unlockBackground === "function") window.unlockBackground();
