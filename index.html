@@ -31978,7 +31978,7 @@ window.profileNavigationUserId =
                 ...(state || {}),
                 appScreen: "profileScreen",
                 data: { ...(state?.data || {}), userId, name: profileName,
-                    tab: window.currentProfileTab || "posts" },
+                    tab: state?.data?.tab || "posts" },
                 scrollY: getProfileScrollY(),
                 scrollElement: "#profileScrollContainer"
             };
@@ -59349,6 +59349,12 @@ if (
     // RESTORE CENTRAL TAB STATE
     // ---------------------------------------------
 
+    // Capture the tab that was actually mounted BEFORE changing the global.
+    // The previous version assigned currentProfileTab above this point, which
+    // made previousProfileTab always equal the destination and skipped loading
+    // Posts / Photos / Videos when Back returned to a different tab.
+    const previousProfileTab = window.currentProfileTab || "posts";
+
     window.currentProfileTab =
         tab;
 
@@ -59384,7 +59390,6 @@ if (
     // A profile tab is part of browser history. When Back/Forward changes
     // the tab entry, load only the newly selected tab; if it is already the
     // mounted tab, preserve its DOM and media without rebuilding it.
-    const previousProfileTab = window.currentProfileTab || "posts";
     if (previousProfileTab !== tab) {
         try {
             if (tab === "photos" && typeof window.loadProfilePhotos === "function") {
@@ -59409,12 +59414,15 @@ if (
         );
 
     if (profileScroll) {
-
-        requestAnimationFrame(() => {
-
-            profileScroll.scrollTop =
-                scrollY;
-        });
+        const restoreProfilePosition = () => {
+            if (profileScroll.isConnected) {
+                profileScroll.scrollTop = Math.max(0, Number(scrollY) || 0);
+            }
+        };
+        restoreProfilePosition();
+        requestAnimationFrame(restoreProfilePosition);
+        requestAnimationFrame(() => requestAnimationFrame(restoreProfilePosition));
+        [80, 220, 500].forEach(delay => setTimeout(restoreProfilePosition, delay));
     }
 
     return true;
@@ -60174,7 +60182,7 @@ if (
                 window.__preserveChatOnMediaClose = false;
                 const chatScreen = document.getElementById("chatScreen");
                 if (chatScreen) {
-                    chatScreen.style.display = "block";
+                    chatScreen.style.display = "flex";
                     chatScreen.style.visibility = "visible";
                     chatScreen.style.opacity = "1";
                     chatScreen.style.pointerEvents = "auto";
@@ -60221,6 +60229,34 @@ if (
                         sourceData: data.sourceData || null
                     }
                 );
+            }
+
+            // Chat is a full-screen flex column. Keep the composer anchored
+            // to the bottom of the viewport after returning from a profile.
+            const restoredChatScreen = document.getElementById("chatScreen");
+            if (restoredChatScreen) {
+                restoredChatScreen.style.display = "flex";
+                restoredChatScreen.style.flexDirection = "column";
+                restoredChatScreen.style.height = "100dvh";
+                restoredChatScreen.style.minHeight = "0";
+            }
+
+            // openChat() may finish its asynchronous message render AFTER the
+            // generic early scroll restore. Reapply the captured position once
+            // the messages are mounted so returning from a reaction profile
+            // restores the same conversation location instead of jumping top.
+            const restoredChatMessages = document.getElementById("chatMessages");
+            const savedChatScrollY = Math.max(0, Number(scrollY) || 0);
+            if (restoredChatMessages) {
+                const applyChatScroll = () => {
+                    if (restoredChatMessages.isConnected) {
+                        restoredChatMessages.scrollTop = savedChatScrollY;
+                    }
+                };
+                applyChatScroll();
+                requestAnimationFrame(applyChatScroll);
+                requestAnimationFrame(() => requestAnimationFrame(applyChatScroll));
+                [80, 220, 500, 900].forEach(delay => setTimeout(applyChatScroll, delay));
             }
 
             // Chat is a full-screen child screen: the main app topbar
