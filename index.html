@@ -8301,6 +8301,16 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
       session = freshSessionData.session;
       currentUser = freshSessionData.session.user;
 
+      // Restore this account's saved appearance before rebuilding the
+      // authenticated interface. This mirrors initAuth() on a cold start;
+      // without it, a login from the signed-out shell can briefly (or
+      // indefinitely) retain the previous/default theme until Settings opens.
+      try {
+        await Promise.resolve(window.loadUserAppAppearance?.(currentUser.id));
+      } catch (appearanceError) {
+        console.warn("Could not restore appearance after login:", appearanceError);
+      }
+
       // Every fresh login starts at the Home/feed root, even if the previous
       // account logged out while Profile or another screen was open.
       // Keep the navigation reset outside startApp() so its renderer is untouched.
@@ -48701,7 +48711,12 @@ async function loadMessages(chatUserId = currentChatUser, openToken = window.__c
   // Every rendered chat owns the user id it belongs to. This prevents a
   // late request/event from User A from ever painting into User B's chat.
   if (!chat) return;
-  if (chat.dataset.chatUserId !== String(chatUserAtLoad)) return;
+  // The current openChat() generation is authoritative. On Android WebView,
+  // the chat pane can be recreated while the first message request is in
+  // flight; an old dataset marker must not silently discard the valid result.
+  // The generation/user checks above and below still prevent cross-chat paints.
+  if (openToken !== window.__chatOpenToken || currentChatUser !== chatUserAtLoad) return;
+  chat.dataset.chatUserId = String(chatUserAtLoad);
 
   // Reliable media opening for chat photos/videos and replied media.
   // Delegation avoids fragile inline onclick handlers when storage URLs
