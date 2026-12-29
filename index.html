@@ -48534,15 +48534,48 @@ window.openInbox = async function (addHistory = true) {
       // NORMAL CHAT
       // =====================================
 
+// Use the explicit window export here. This inbox handler is inside the
+// ES module, so it must not depend on an implicit global identifier binding.
+// A failed/missing export previously left the user on an empty transition
+// with the Home top bar still visible.
+window.chatOpenedFrom = "inbox";
 chatOpenedFrom = "inbox";
 
-openChat(
-  otherUser,
-  profile?.name || "User",
-  {
-    source: "inbox"
+const selectedChatUserId = String(otherUser || "").trim();
+if (!selectedChatUserId) {
+  console.error("Cannot open conversation: inbox row has no recipient id.", {
+    otherUser,
+    profile
+  });
+  return;
+}
+
+if (typeof window.openChat !== "function") {
+  console.error("Cannot open conversation: window.openChat is not available.");
+  const inboxScreen = document.getElementById("inboxScreen");
+  if (inboxScreen) window.showScreen?.("inboxScreen", "flex");
+  return;
+}
+
+try {
+  await window.openChat(
+    selectedChatUserId,
+    profile?.name || "User",
+    { source: "inbox" }
+  );
+} catch (openChatError) {
+  console.error("Inbox conversation opening failed:", openChatError);
+  const chatPane = document.getElementById("chatMessages");
+  if (chatPane) {
+    chatPane.innerHTML = '<div role="alert" style="padding:20px;text-align:center;color:#c44;">Could not open this conversation. Please return to Chats and try again.</div>';
   }
- );
+  const chatScreen = document.getElementById("chatScreen");
+  if (chatScreen && chatScreen.style.display !== "none") {
+    window.showScreen?.("chatScreen", "flex");
+  } else {
+    window.showScreen?.("inboxScreen", "flex");
+  }
+}
 
     };
 
