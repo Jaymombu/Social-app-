@@ -47271,11 +47271,50 @@ let chatOpenedFrom = null;
 // SOURCE-AWARE / RESTORE-SAFE
 // =====================================================
 
+// TEMPORARY CHAT OPEN DIAGNOSTICS — remove after identifying the failing stage.
+window.__socialAppChatDiag = function (message, details) {
+  try {
+    let panel = document.getElementById("socialAppChatDiagPanel");
+    if (!panel) {
+      panel = document.createElement("div");
+      panel.id = "socialAppChatDiagPanel";
+      panel.setAttribute("role", "status");
+      panel.style.cssText = "position:fixed;left:8px;right:8px;top:8px;z-index:2147483647;padding:12px 14px;background:#111;color:#fff;border:2px solid #ffb000;border-radius:10px;font:13px/1.4 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;box-shadow:0 3px 18px #0008";
+      document.body.appendChild(panel);
+    }
+    const detailText = details == null ? "" : "\\n" + (typeof details === "string" ? details : JSON.stringify(details));
+    panel.textContent = "CHAT DIAGNOSTIC: " + message + detailText;
+    console.log("[SocialApp chat diagnostic]", message, details || "");
+  } catch (diagnosticError) {
+    console.error("Chat diagnostic display failed", diagnosticError);
+  }
+};
+window.addEventListener("error", event => {
+  if (window.__socialAppChatDiag) window.__socialAppChatDiag("JAVASCRIPT ERROR", {
+    message: event.message, file: event.filename, line: event.lineno, column: event.colno
+  });
+});
+window.addEventListener("unhandledrejection", event => {
+  if (window.__socialAppChatDiag) window.__socialAppChatDiag("UNHANDLED PROMISE REJECTION", String(event.reason?.message || event.reason));
+});
+document.addEventListener("click", event => {
+  const inbox = document.getElementById("inboxList");
+  if (inbox && inbox.contains(event.target)) {
+    window.__socialAppChatDiag("INBOX CLICK RECEIVED", {
+      target: event.target?.tagName,
+      targetId: event.target?.id || null,
+      row: event.target?.closest("#inboxList > div")?.textContent?.trim()?.slice(0, 90) || null
+    });
+  }
+}, true);
+
 window.openChat = async function (
     userId,
     name,
     navigationOptions = {}
 ) {
+
+    if (window.__socialAppChatDiag) window.__socialAppChatDiag("OPENCHAT ENTERED", { userId, name, source: navigationOptions?.source || null });
 
     // Each open gets its own generation. If the user switches A → B while
     // an async profile/message request for A is still running, A is cancelled
@@ -47299,8 +47338,10 @@ window.openChat = async function (
 
     const earlyChatScreen = document.getElementById("chatScreen");
     const earlyChatPane = document.getElementById("chatMessages");
+    if (window.__socialAppChatDiag) window.__socialAppChatDiag("CHAT DOM CHECK", { chatScreenFound: !!earlyChatScreen, chatMessagesFound: !!earlyChatPane, showScreenType: typeof showScreen, hideTopBarType: typeof hideTopBar });
     if (earlyChatScreen && earlyChatPane) {
         showScreen("chatScreen", "flex");
+        if (window.__socialAppChatDiag) window.__socialAppChatDiag("CHAT SCREEN SHOW REQUESTED", { display: earlyChatScreen.style.display, computedDisplay: getComputedStyle(earlyChatScreen).display });
         earlyChatScreen.style.setProperty("z-index", "5000", "important");
         earlyChatScreen.style.setProperty("position", "fixed", "important");
         earlyChatScreen.style.setProperty("inset", "0", "important");
@@ -47321,9 +47362,11 @@ window.openChat = async function (
     // Android WebView, even though the auth client already has a valid user.
     let chatSession = null;
     try {
+        if (window.__socialAppChatDiag) window.__socialAppChatDiag("CHECKING SUPABASE SESSION");
         const { data: authData, error: authError } = await supabase.auth.getSession();
         if (authError) throw authError;
         chatSession = authData?.session || null;
+        if (window.__socialAppChatDiag) window.__socialAppChatDiag("SUPABASE SESSION RESULT", { hasUser: !!chatSession?.user, userIdPresent: !!chatSession?.user?.id });
     } catch (authReadError) {
         console.error("❌ CHAT SESSION CHECK FAILED:", authReadError);
     }
@@ -48433,6 +48476,7 @@ window.openInbox = async function (addHistory = true) {
     // =======================================
 
     div.onclick = async () => {
+      if (window.__socialAppChatDiag) window.__socialAppChatDiag("CONVERSATION ROW HANDLER ENTERED", { otherUser: otherUser || null, profileName: profile?.name || null });
 
       // =====================================
       // FORWARD MULTIPLE
@@ -48558,12 +48602,14 @@ if (typeof window.openChat !== "function") {
 }
 
 try {
+  if (window.__socialAppChatDiag) window.__socialAppChatDiag("CALLING OPENCHAT", { selectedChatUserId });
   await window.openChat(
     selectedChatUserId,
     profile?.name || "User",
     { source: "inbox" }
   );
 } catch (openChatError) {
+  if (window.__socialAppChatDiag) window.__socialAppChatDiag("OPENCHAT THREW ERROR", String(openChatError?.message || openChatError));
   console.error("Inbox conversation opening failed:", openChatError);
   const chatPane = document.getElementById("chatMessages");
   if (chatPane) {
