@@ -61325,14 +61325,17 @@ window.addEventListener("pageshow", function () {
 // A hardware Back press received while the previous screen is still being
 // restored must not be discarded. Keep at most one pending press, then run it
 // after the active popstate restoration has completely finished.
-window.__notifyAndroidBackNavigationComplete = function () {
-    // Release the native in-flight lock only after restoration has completed.
-    // A hardware Back press that arrived during restoration is retained here
-    // because MainActivity treats the JS result QUEUED/BUSY as handled.
+window.__notifyAndroidBackNavigationComplete = function (dispatchId) {
+    // Native completion is tied to the exact hardware Back request that
+    // started this restoration. A late completion from an older restore
+    // must never release a newer native Back request.
     const replayPendingBack = window.__socialAppAndroidBackPending === true;
     window.__socialAppAndroidBackPending = false;
+    const completionId = String(
+        dispatchId ?? window.__socialAppAndroidBackDispatchId ?? "0"
+    );
     try {
-        window.AndroidSecure?.onBackNavigationComplete?.();
+        window.AndroidSecure?.onBackNavigationComplete?.(completionId);
     } catch (nativeBackNotifyError) {
         console.warn("Native Back completion notification failed:", nativeBackNotifyError);
     }
@@ -61451,13 +61454,20 @@ window.__scheduleSocialAppAndroidBackFallback = function (currentScreen, previou
         } catch (fallbackError) {
             window.__socialAppAndroidBackFallbackDispatch = false;
             console.warn("Android Back fallback restoration failed:", fallbackError);
-            try { window.AndroidSecure?.onBackNavigationComplete?.(); } catch (_) {}
+            try { window.AndroidSecure?.onBackNavigationComplete?.(String(window.__socialAppAndroidBackDispatchId || "0")); } catch (_) {}
         }
     }, 1200);
 };
 
-window.handleAndroidBack = function () {
+window.handleAndroidBack = function (nativeDispatchId) {
     try {
+        // Record the native request id before starting any asynchronous work.
+        // A subsequent physical Back press replaces this id and supersedes
+        // the previous restore generation.
+        if (nativeDispatchId !== undefined && nativeDispatchId !== null) {
+            window.__socialAppAndroidBackDispatchId = String(nativeDispatchId);
+        }
+
         // Do not issue history.back() while Android is still bringing WebView
         // to the foreground. Queue exactly one press; resume recovery drains it.
         if (document.visibilityState === "hidden") {
@@ -61532,6 +61542,9 @@ window.addEventListener(
         // or release the newer restoration lock.
         const restoreToken = (Number(window.__socialAppNavigationRestoreGeneration) || 0) + 1;
         window.__socialAppNavigationRestoreGeneration = restoreToken;
+        // Capture this request before any await. A later Back press may update
+        // the global id, but this restore must report only its own completion.
+        const nativeBackDispatchId = String(window.__socialAppAndroidBackDispatchId || "0");
 
         // Any real or fallback popstate proves that this Back request reached
         // the restoration controller. Cancel its watchdog before restoring.
@@ -61549,7 +61562,7 @@ window.addEventListener(
             const notificationPanel = document.getElementById('saNotificationPreferencesScreen');
             if (notificationPanel?.__saCloseNow) notificationPanel.__saCloseNow();
             else window.__saNotificationPreferencesOpen = false;
-            window.__notifyAndroidBackNavigationComplete?.();
+            window.__notifyAndroidBackNavigationComplete?.(nativeBackDispatchId);
             return;
         }
 
@@ -61578,7 +61591,7 @@ window.addEventListener(
                 try { await window.goHome(false);
                 if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return; } catch (homeRestoreError) { console.warn("Stale-history Home recovery:", homeRestoreError); }
             }
-            window.__notifyAndroidBackNavigationComplete?.();
+            window.__notifyAndroidBackNavigationComplete?.(nativeBackDispatchId);
             return;
         }
 
@@ -61670,6 +61683,7 @@ window.addEventListener(
                     window.restoreTopBar();
                 }
 
+                window.__notifyAndroidBackNavigationComplete?.(nativeBackDispatchId);
                 return;
             }
 
@@ -61717,6 +61731,7 @@ window.addEventListener(
                     if (typeof window.hideTopBar === "function") {
                         window.hideTopBar();
                     }
+                    window.__notifyAndroidBackNavigationComplete?.(nativeBackDispatchId);
                     return;
                 }
 
@@ -61762,6 +61777,7 @@ window.addEventListener(
                 }
 
                 window._nestedAvatarOpen = false;
+                window.__notifyAndroidBackNavigationComplete?.(nativeBackDispatchId);
                 return;
             }
 
@@ -61783,6 +61799,7 @@ window.addEventListener(
                     window.appNavigation.current={screen:"appAppearanceSettingsScreen",data:{...(event.state.data||{})},scrollY:Number(event.state.scrollY)||0,timestamp:Date.now()};
                     try{window.syncNavigationSession?.(window.appNavigation.current);}catch(e){}
                 }
+                window.__notifyAndroidBackNavigationComplete?.(nativeBackDispatchId);
                 return;
             }
             if(appearanceOverlay && appearanceOverlay.style.display!=="none" &&
@@ -61804,6 +61821,7 @@ window.addEventListener(
                         try{window.syncNavigationSession?.(window.appNavigation.current);}catch(e){}
                     }
                     window.restoreNavigationScroll?.("profileSettingsScreen",Number(event.state.scrollY)||0);
+                    window.__notifyAndroidBackNavigationComplete?.(nativeBackDispatchId);
                     return;
                 }
             }
@@ -62398,7 +62416,7 @@ window.addEventListener(
             // No synthetic History API entries are needed here. The next
             // real navigateToScreen() transition will push its own entry.
 
-            window.__notifyAndroidBackNavigationComplete?.();
+            window.__notifyAndroidBackNavigationComplete?.(nativeBackDispatchId);
 
             window.__socialAppQueuedPopState = null;
         }
