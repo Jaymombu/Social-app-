@@ -61326,15 +61326,31 @@ window.addEventListener("pageshow", function () {
 // restored must not be discarded. Keep at most one pending press, then run it
 // after the active popstate restoration has completely finished.
 window.__notifyAndroidBackNavigationComplete = function () {
-    // MainActivity owns the counted hardware-Back queue. Notify it only after
-    // the current screen restoration has completed; do not independently
-    // replay a JavaScript boolean queue, which could merge rapid presses or
-    // cause two Back traversals to run at the same time.
+    // Release the native in-flight lock only after restoration has completed.
+    // A hardware Back press that arrived during restoration is retained here
+    // because MainActivity treats the JS result QUEUED/BUSY as handled.
+    const replayPendingBack = window.__socialAppAndroidBackPending === true;
     window.__socialAppAndroidBackPending = false;
     try {
         window.AndroidSecure?.onBackNavigationComplete?.();
     } catch (nativeBackNotifyError) {
         console.warn("Native Back completion notification failed:", nativeBackNotifyError);
+    }
+    if (replayPendingBack) {
+        // Let the native bridge release its in-flight flag before dispatching
+        // the queued traversal. Use the current screen/history state, not a
+        // stale captured destination.
+        setTimeout(function () {
+            if (document.visibilityState === "hidden") {
+                window.__socialAppAndroidBackPending = true;
+                return;
+            }
+            if (window.appNavigation?.restoring === true) {
+                window.__socialAppAndroidBackPending = true;
+                return;
+            }
+            window.handleAndroidBack?.();
+        }, 0);
     }
 };
 
@@ -61445,13 +61461,24 @@ window.handleAndroidBack = function () {
         // Do not issue history.back() while Android is still bringing WebView
         // to the foreground. Queue exactly one press; resume recovery drains it.
         if (document.visibilityState === "hidden") {
+            window.__socialAppAndroidBackPending = true;
             return "QUEUED";
         }
 
         const nav = window.appNavigation;
-        if (!nav) return "BUSY";
+        if (!nav) {
+            window.__socialAppAndroidBackPending = true;
+            return "BUSY";
+        }
         if (nav.restoring === true) {
-            return "QUEUED";
+            // A new hardware Back press supersedes the screen restore already
+            // in progress. The next popstate takes ownership of restoration.
+            if (history.state && typeof history.state === "object") {
+                window.__cancelSocialAppAndroidBackFallback?.();
+                history.back();
+                return "TRAVERSING";
+            }
+            return "BUSY";
         }
 
         const currentScreen = nav.current?.screen || history.state?.appScreen || "";
@@ -61500,6 +61527,12 @@ window.addEventListener(
     "popstate",
     async function (event) {
 
+        // Each traversal owns a generation. A newer Back press supersedes an
+        // older async restore; stale continuations cannot mutate the new screen
+        // or release the newer restoration lock.
+        const restoreToken = (Number(window.__socialAppNavigationRestoreGeneration) || 0) + 1;
+        window.__socialAppNavigationRestoreGeneration = restoreToken;
+
         // Any real or fallback popstate proves that this Back request reached
         // the restoration controller. Cancel its watchdog before restoring.
         window.__cancelSocialAppAndroidBackFallback?.();
@@ -61542,7 +61575,8 @@ window.addEventListener(
                 window.appNavigation.restoring = false;
             }
             if (window.currentUser && typeof window.goHome === "function") {
-                try { await window.goHome(false); } catch (homeRestoreError) { console.warn("Stale-history Home recovery:", homeRestoreError); }
+                try { await window.goHome(false);
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return; } catch (homeRestoreError) { console.warn("Stale-history Home recovery:", homeRestoreError); }
             }
             window.__notifyAndroidBackNavigationComplete?.();
             return;
@@ -61576,25 +61610,8 @@ window.addEventListener(
         );
 
 
-        if (
-            window.appNavigation.restoring ===
-            true
-        ) {
-
-            console.log(
-                "⏳ RESTORE ALREADY RUNNING — QUEUING BACK STATE"
-            );
-
-            // WebView can deliver another hardware-Back popstate while an
-            // earlier screen restore is still awaiting data/UI work. Do not
-            // discard that navigation: replay the latest destination after
-            // the active restore has released the navigation lock.
-            window.__socialAppQueuedPopState = {
-                state: event.state,
-                url: location.href
-            };
-
-            return;
+        if (window.appNavigation.restoring === true) {
+            console.log("↩️ NEW BACK TRAVERSAL — SUPERSEDING OLDER RESTORE", restoreToken);
         }
 
 
@@ -61638,6 +61655,7 @@ window.addEventListener(
                 window.currentGroup = null;
 
                 await window.restoreNavigationState(pendingStoryReturn);
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
 
                 if (pendingStoryReturn.scrollY != null) {
                     requestAnimationFrame(() => {
@@ -61840,6 +61858,7 @@ window.addEventListener(
                             "dashboard",
                             true
                         );
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
                     }
 
                     // Restore Admin's internal detail pages without creating
@@ -61847,6 +61866,7 @@ window.addEventListener(
                     // therefore returns to the Users list, not Home.
                     if(adminState.data?.adminView === "user" && adminState.data?.userId && typeof window.adminOpenUser === "function") {
                         await window.adminOpenUser(String(adminState.data.userId), true);
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
                     }
 
                     const restoreAdminScroll = () => {
@@ -61919,6 +61939,7 @@ window.addEventListener(
                     typeof window.openProfileSettings === "function") {
                     try {
                         adminParentRestored = await window.openProfileSettings(false) === true;
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
                     } catch (adminBackRestoreError) {
                         console.warn("ADMIN BACK SETTINGS RESTORE FAILED:", adminBackRestoreError);
                     }
@@ -61930,6 +61951,7 @@ window.addEventListener(
                             data: parentData,
                             scrollY: parentScrollY
                         }) === true;
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
                     } catch (adminBackFallbackError) {
                         console.warn("ADMIN BACK FALLBACK RESTORE FAILED:", adminBackFallbackError);
                     }
@@ -62213,6 +62235,7 @@ window.addEventListener(
                 await window.restoreNavigationState(
                     restoreState
                 );
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
 
                 // Premium checkout opened from an expiry notification returns
                 // to the same Notifications list and restores its inner scroller.
@@ -62325,6 +62348,7 @@ window.addEventListener(
                 [];
 
             await window.goHome(false);
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
 
         } catch (error) {
 
@@ -62341,8 +62365,12 @@ window.addEventListener(
                 [];
 
             await window.goHome(false);
+                if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
 
         } finally {
+
+            // An older async restore must never unlock a newer traversal.
+            if (restoreToken !== window.__socialAppNavigationRestoreGeneration) return;
 
             // Synchronize the mirror stack only AFTER the destination has
             // finished restoring. Never consume an entry at popstate start:
@@ -62372,22 +62400,7 @@ window.addEventListener(
 
             window.__notifyAndroidBackNavigationComplete?.();
 
-            // Replay a Back event that arrived during the previous async
-            // restore. Dispatch only after restoring=false so the main
-            // popstate controller can process it normally.
-            const queuedPopState = window.__socialAppQueuedPopState;
-            if (queuedPopState) {
-                window.__socialAppQueuedPopState = null;
-                Promise.resolve().then(function () {
-                    try {
-                        window.dispatchEvent(new PopStateEvent("popstate", {
-                            state: queuedPopState.state
-                        }));
-                    } catch (queuedBackError) {
-                        console.warn("Queued Android Back could not be replayed:", queuedBackError);
-                    }
-                });
-            }
+            window.__socialAppQueuedPopState = null;
         }
     }
 );
