@@ -48816,12 +48816,25 @@ async function loadMessages(chatUserId = currentChatUser, openToken = window.__c
 
   // Private chat-media objects are rendered with short-lived signed URLs.
   // This supports both new storage:// references and legacy Supabase URLs.
+  // Signing a private attachment must never prevent ordinary text messages
+  // from being painted. On Android WebView, a single expired/invalid storage
+  // reference can reject the whole Promise.all and leave the chat pane empty.
   await Promise.all(visibleMessages.map(async msg => {
     if (msg.media_url) {
-      msg.media_url = await window.getAuthorizedStorageUrl("chat-media", msg.media_url, 900);
+      try {
+        const signedUrl = await window.getAuthorizedStorageUrl("chat-media", msg.media_url, 900);
+        if (signedUrl) msg.media_url = signedUrl;
+      } catch (mediaUrlError) {
+        console.warn("Could not sign chat attachment URL; keeping message row:", msg.id, mediaUrlError);
+      }
     }
     if (msg.replied?.media_url) {
-      msg.replied.media_url = await window.getAuthorizedStorageUrl("chat-media", msg.replied.media_url, 900);
+      try {
+        const signedReplyUrl = await window.getAuthorizedStorageUrl("chat-media", msg.replied.media_url, 900);
+        if (signedReplyUrl) msg.replied.media_url = signedReplyUrl;
+      } catch (replyMediaUrlError) {
+        console.warn("Could not sign replied attachment URL; keeping parent message:", msg.id, replyMediaUrlError);
+      }
     }
   }));
 
