@@ -47293,10 +47293,20 @@ window.openChat = async function (
     // AUTH
     // =====================================================
 
-    if (!session?.user) {
+    // Read the authenticated session directly from Supabase. The global
+    // `session` variable can still be stale for a short time after login in
+    // Android WebView, even though the auth client already has a valid user.
+    let chatSession = null;
+    try {
+        const { data: authData, error: authError } = await supabase.auth.getSession();
+        if (authError) throw authError;
+        chatSession = authData?.session || null;
+    } catch (authReadError) {
+        console.error("❌ CHAT SESSION CHECK FAILED:", authReadError);
+    }
 
+    if (!chatSession?.user) {
         alert("Please login first.");
-
         return;
     }
 
@@ -47383,6 +47393,23 @@ window.openChat = async function (
     // NO NAVIGATION HISTORY YET.
     // =====================================================
 
+    // =====================================================
+    // SHOW CHAT LOADING STATE IMMEDIATELY
+    //
+    // Do not leave the user on an emptied inbox while the profile lookup
+    // completes. Keep the inbox mounted underneath so a failed lookup can
+    // return safely without losing the previous screen.
+    // =====================================================
+
+    const earlyChatScreen = document.getElementById("chatScreen");
+    const earlyChatPane = document.getElementById("chatMessages");
+    if (earlyChatScreen && earlyChatPane) {
+        showScreen("chatScreen");
+        earlyChatScreen.style.setProperty("z-index", "5000", "important");
+        earlyChatPane.innerHTML = '<div class="chat-open-loading" role="status" style="padding:24px;text-align:center;color:var(--text,#777);">Opening conversation…</div>';
+        if (typeof hideTopBar === "function") hideTopBar();
+    }
+
     const {
         data: targetProfile,
         error: permissionError
@@ -47401,10 +47428,9 @@ window.openChat = async function (
             permissionError
         );
 
-        alert(
-            "Could not open this chat."
-        );
-
+        hideScreen("chatScreen");
+        if (chatSource === "inbox") showScreen("inboxScreen");
+        alert("Could not open this chat. Please try again.");
         return;
     }
 
@@ -47415,10 +47441,9 @@ window.openChat = async function (
             userId
         );
 
-        alert(
-            "User not found."
-        );
-
+        hideScreen("chatScreen");
+        if (chatSource === "inbox") showScreen("inboxScreen");
+        alert("User not found.");
         return;
     }
 
@@ -47427,7 +47452,7 @@ window.openChat = async function (
     // =====================================================
 
     if (
-        userId !== session.user.id &&
+        userId !== chatSession.user.id &&
         targetProfile.allow_messages ===
         "nobody"
     ) {
@@ -47444,7 +47469,7 @@ window.openChat = async function (
     // =====================================================
 
     if (
-        userId !== session.user.id &&
+        userId !== chatSession.user.id &&
         targetProfile.allow_messages ===
         "followers"
     ) {
@@ -47457,7 +47482,7 @@ window.openChat = async function (
             .select("id")
             .eq(
                 "follower_id",
-                session.user.id
+                chatSession.user.id
             )
             .eq(
                 "following_id",
@@ -47737,25 +47762,32 @@ window.openChat = async function (
 
     // Opening a chat is the point at which received messages become READ.
     // Do this only for the chat that is currently being opened.
-    await supabase.rpc("mark_conversation_seen", {
-        p_other_user: userId
-    });
+    // Load and paint the conversation before running secondary read/badge
+    // updates. A slow or rejected RPC must never leave the message pane blank.
+    try {
+        await loadMessages(userId, chatOpenToken);
+    } catch (messageLoadError) {
+        console.error("❌ INITIAL CHAT MESSAGE LOAD FAILED:", messageLoadError);
+        const pane = document.getElementById("chatMessages");
+        if (pane && currentChatUser === userId && chatOpenToken === window.__chatOpenToken) {
+            pane.innerHTML = '<div style="padding:20px;text-align:center;color:#c44;">Messages could not be loaded. Check your connection and try again.</div>';
+        }
+    }
 
     if (chatOpenToken !== window.__chatOpenToken || currentChatUser !== userId) return;
 
-    // =====================================================
-    // UPDATE BADGE
-    // =====================================================
+    // These updates are helpful but are not prerequisites for displaying chat.
+    try {
+        await supabase.rpc("mark_conversation_seen", { p_other_user: userId });
+    } catch (seenError) {
+        console.warn("Could not mark conversation as seen:", seenError);
+    }
 
-    await loadUnreadMessages();
-
-    if (chatOpenToken !== window.__chatOpenToken || currentChatUser !== userId) return;
-
-    // =====================================================
-    // LOAD CHAT
-    // =====================================================
-
-    await loadMessages(userId, chatOpenToken);
+    try {
+        await loadUnreadMessages();
+    } catch (badgeError) {
+        console.warn("Could not refresh unread message badge:", badgeError);
+    }
 
     // =====================================================
     // REALTIME
