@@ -47282,8 +47282,11 @@ window.__socialAppChatDiag = function (message, details) {
       panel.style.cssText = "position:fixed;left:8px;right:8px;top:8px;z-index:2147483647;padding:12px 14px;background:#111;color:#fff;border:2px solid #ffb000;border-radius:10px;font:13px/1.4 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;box-shadow:0 3px 18px #0008";
       document.body.appendChild(panel);
     }
-    const detailText = details == null ? "" : "\\n" + (typeof details === "string" ? details : JSON.stringify(details));
-    panel.textContent = "CHAT DIAGNOSTIC: " + message + detailText;
+    const detailText = details == null ? "" : " " + (typeof details === "string" ? details : JSON.stringify(details));
+    const stamp = new Date().toLocaleTimeString();
+    const line = stamp + "  " + message + detailText;
+    panel.textContent = (panel.textContent ? panel.textContent + "\n" : "CHAT DIAGNOSTIC TRACE\n") + line;
+    panel.scrollTop = panel.scrollHeight;
     console.log("[SocialApp chat diagnostic]", message, details || "");
   } catch (diagnosticError) {
     console.error("Chat diagnostic display failed", diagnosticError);
@@ -47350,6 +47353,15 @@ window.openChat = async function (
         document.body.classList.add("chat-screen-active");
         earlyChatPane.innerHTML = '<div class="chat-open-loading" role="status" style="padding:24px;text-align:center;color:var(--text,#777);">Opening conversation…</div>';
         if (typeof hideTopBar === "function") hideTopBar();
+        if (window.__socialAppChatDiag) window.__socialAppChatDiag("EARLY CHAT DISPLAY STATE", {
+            display: earlyChatScreen.style.display,
+            visibility: getComputedStyle(earlyChatScreen).visibility,
+            computedDisplay: getComputedStyle(earlyChatScreen).display,
+            background: getComputedStyle(earlyChatScreen).backgroundColor,
+            topBarDisplay: getComputedStyle(document.getElementById("topBar") || document.body).display
+        });
+    } else if (window.__socialAppChatDiag) {
+        window.__socialAppChatDiag("CHAT DOM ELEMENT MISSING", { chatScreenFound: !!earlyChatScreen, chatMessagesFound: !!earlyChatPane });
     }
 
 
@@ -47464,6 +47476,7 @@ window.openChat = async function (
     let targetProfile = null;
     let permissionError = null;
     try {
+        if (window.__socialAppChatDiag) window.__socialAppChatDiag("PROFILE LOOKUP STARTED", { targetUserIdPresent: !!userId });
         const profileResult = await supabase
             .from("profiles")
             .select("*")
@@ -47471,8 +47484,10 @@ window.openChat = async function (
             .maybeSingle();
         targetProfile = profileResult?.data || null;
         permissionError = profileResult?.error || null;
+        if (window.__socialAppChatDiag) window.__socialAppChatDiag("PROFILE LOOKUP FINISHED", { profileFound: !!targetProfile, hasError: !!permissionError, error: permissionError?.message || null });
     } catch (profileLoadError) {
         permissionError = profileLoadError;
+        if (window.__socialAppChatDiag) window.__socialAppChatDiag("PROFILE LOOKUP THREW", { error: profileLoadError?.message || String(profileLoadError) });
     }
 
     if (chatOpenToken !== window.__chatOpenToken) return;
