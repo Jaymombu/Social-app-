@@ -47290,6 +47290,29 @@ window.openChat = async function (
     );
 
     // =====================================================
+    // SHOW CHAT LOADING STATE IMMEDIATELY
+    //
+    // Do not leave the user on an emptied inbox while the profile lookup
+    // completes. Keep the inbox mounted underneath so a failed lookup can
+    // return safely without losing the previous screen.
+    // =====================================================
+
+    const earlyChatScreen = document.getElementById("chatScreen");
+    const earlyChatPane = document.getElementById("chatMessages");
+    if (earlyChatScreen && earlyChatPane) {
+        showScreen("chatScreen", "flex");
+        earlyChatScreen.style.setProperty("z-index", "5000", "important");
+        earlyChatScreen.style.setProperty("position", "fixed", "important");
+        earlyChatScreen.style.setProperty("inset", "0", "important");
+        earlyChatScreen.style.setProperty("width", "100%", "important");
+        earlyChatScreen.style.setProperty("height", "100%", "important");
+        document.body.classList.add("chat-screen-active");
+        earlyChatPane.innerHTML = '<div class="chat-open-loading" role="status" style="padding:24px;text-align:center;color:var(--text,#777);">Opening conversation…</div>';
+        if (typeof hideTopBar === "function") hideTopBar();
+    }
+
+
+    // =====================================================
     // AUTH
     // =====================================================
 
@@ -47306,7 +47329,9 @@ window.openChat = async function (
     }
 
     if (!chatSession?.user) {
-        alert("Please login first.");
+        const pane = document.getElementById("chatMessages");
+        if (pane) pane.innerHTML = '<div role="alert" style="padding:24px;text-align:center;color:#c44;">Your login session is not ready. Please return to Chats and try again.</div>';
+        console.error("Chat could not open: Supabase returned no active session.");
         return;
     }
 
@@ -47393,31 +47418,19 @@ window.openChat = async function (
     // NO NAVIGATION HISTORY YET.
     // =====================================================
 
-    // =====================================================
-    // SHOW CHAT LOADING STATE IMMEDIATELY
-    //
-    // Do not leave the user on an emptied inbox while the profile lookup
-    // completes. Keep the inbox mounted underneath so a failed lookup can
-    // return safely without losing the previous screen.
-    // =====================================================
-
-    const earlyChatScreen = document.getElementById("chatScreen");
-    const earlyChatPane = document.getElementById("chatMessages");
-    if (earlyChatScreen && earlyChatPane) {
-        showScreen("chatScreen");
-        earlyChatScreen.style.setProperty("z-index", "5000", "important");
-        earlyChatPane.innerHTML = '<div class="chat-open-loading" role="status" style="padding:24px;text-align:center;color:var(--text,#777);">Opening conversation…</div>';
-        if (typeof hideTopBar === "function") hideTopBar();
+    let targetProfile = null;
+    let permissionError = null;
+    try {
+        const profileResult = await supabase
+            .from("profiles")
+            .select("*")
+            .eq("id", userId)
+            .maybeSingle();
+        targetProfile = profileResult?.data || null;
+        permissionError = profileResult?.error || null;
+    } catch (profileLoadError) {
+        permissionError = profileLoadError;
     }
-
-    const {
-        data: targetProfile,
-        error: permissionError
-    } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userId)
-        .maybeSingle();
 
     if (chatOpenToken !== window.__chatOpenToken) return;
 
@@ -47428,9 +47441,9 @@ window.openChat = async function (
             permissionError
         );
 
-        hideScreen("chatScreen");
+        const pane = document.getElementById("chatMessages");
+        if (pane) pane.innerHTML = '<div role="alert" style="padding:24px;text-align:center;color:#c44;">Could not load this conversation. Check your connection and try again.</div>';
         if (chatSource === "inbox") showScreen("inboxScreen");
-        alert("Could not open this chat. Please try again.");
         return;
     }
 
@@ -47441,9 +47454,9 @@ window.openChat = async function (
             userId
         );
 
-        hideScreen("chatScreen");
+        const pane = document.getElementById("chatMessages");
+        if (pane) pane.innerHTML = '<div role="alert" style="padding:24px;text-align:center;color:#c44;">This user could not be found.</div>';
         if (chatSource === "inbox") showScreen("inboxScreen");
-        alert("User not found.");
         return;
     }
 
