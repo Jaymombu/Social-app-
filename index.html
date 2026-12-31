@@ -47324,6 +47324,62 @@ window.openChat = async function (
         window.__socialAppChatDiag("CHAT DOM ELEMENT MISSING", { chatScreenFound: !!earlyChatScreen, chatMessagesFound: !!earlyChatPane });
     }
 
+    // =====================================================
+    // COMMIT THE VISUAL TRANSITION BEFORE ANY NETWORK WAIT
+    // =====================================================
+    // The earlier version displayed the chat header/loading state but left
+    // inboxScreen visible underneath until the recipient profile query
+    // completed. On slower Android WebViews this looked like a half-open
+    // conversation. Switch the visible screen synchronously, before the
+    // first await, while keeping inboxScreen mounted for Back navigation.
+    if (earlyChatScreen && earlyChatPane) {
+        [
+            "inboxScreen",
+            "searchScreen",
+            "notificationsScreen",
+            "commentsScreen",
+            "profileScreen",
+            "profileSettingsScreen",
+            "editProfileScreen",
+            "languageSettingsScreen",
+            "privacySettingsScreen",
+            "followRequestsScreen",
+            "savedPostsScreen",
+            "storyViewer",
+            "mediaViewer"
+        ].forEach((screenId) => {
+            if (screenId !== "chatScreen") window.hideScreen?.(screenId);
+        });
+
+        const earlyAppShell = document.getElementById("app");
+        if (earlyAppShell) {
+            earlyAppShell.style.setProperty("display", "none", "important");
+            earlyAppShell.style.setProperty("visibility", "hidden", "important");
+            earlyAppShell.style.setProperty("opacity", "0", "important");
+            earlyAppShell.style.setProperty("pointer-events", "none", "important");
+        }
+
+        earlyChatScreen.style.setProperty("display", "flex", "important");
+        earlyChatScreen.style.setProperty("visibility", "visible", "important");
+        earlyChatScreen.style.setProperty("opacity", "1", "important");
+        earlyChatScreen.style.setProperty("pointer-events", "auto", "important");
+        earlyChatScreen.style.setProperty("position", "fixed", "important");
+        earlyChatScreen.style.setProperty("inset", "0", "important");
+        earlyChatScreen.style.setProperty("width", "100%", "important");
+        earlyChatScreen.style.setProperty("height", "100%", "important");
+        earlyChatScreen.style.setProperty("z-index", "5000", "important");
+
+        document.body.classList.add("chat-screen-active");
+        const earlyTopBar = document.getElementById("topBar");
+        if (earlyTopBar) {
+            earlyTopBar.style.setProperty("display", "none", "important");
+            earlyTopBar.style.setProperty("visibility", "hidden", "important");
+            earlyTopBar.style.setProperty("opacity", "0", "important");
+            earlyTopBar.style.setProperty("pointer-events", "none", "important");
+        }
+        if (typeof hideTopBar === "function") hideTopBar();
+        if (typeof lockBackground === "function") lockBackground();
+    }
 
     // =====================================================
     // AUTH
