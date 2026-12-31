@@ -5959,6 +5959,40 @@ body.dark [data-account-security-surface] #accountSecurityRecognizedRefresh{
   outline:3px solid #8a2be2 !important; outline-offset:3px;
 }
 </style>
+<style id="account-security-mfa-recovery-theme">
+/* MFA recovery controls follow the active SocialApp theme. */
+body.light [data-account-security-surface] #accountSecurityMfaRecoveryPanel{
+  background:#f5f0fb !important;border-color:#cdb8e8 !important;color:#21152e !important;
+}
+body.light [data-account-security-surface] #accountSecurityMfaRecoveryPanel > div:first-child{color:#321d49 !important}
+body.light [data-account-security-surface] #accountSecurityMfaRecoveryPanel > div:nth-child(2){color:#51445f !important}
+body.light [data-account-security-surface] #accountSecurityMfaRecoveryMessage{color:#51445f !important}
+body.light [data-account-security-surface] #accountSecurityMfaRecoveryCodes code{
+  background:#ffffff !important;border-color:#cdb8e8 !important;color:#241632 !important;
+}
+body.light [data-account-security-surface] #accountSecurityMfaRecoveryCodes > div:first-child{color:#38234d !important}
+body.light [data-account-security-surface] #accountSecurityMfaRecoveryCodes button{
+  background:#eadcf8 !important;border-color:#9b72c4 !important;color:#321d49 !important;
+}
+body.dark [data-account-security-surface] #accountSecurityMfaRecoveryPanel{
+  background:#21142f !important;border-color:#6d42a5 !important;color:#ead8ff !important;
+}
+body.dark [data-account-security-surface] #accountSecurityMfaRecoveryCodes code{background:#100b17 !important;color:#fff !important}
+body.light #socialAppMfaLoginGate > div{
+  background:#ffffff !important;border-color:#d8dce3 !important;color:#171717 !important;
+  box-shadow:0 12px 40px rgba(0,0,0,.22) !important;
+}
+body.light #socialAppMfaLoginGate > div > div{color:#4b5563 !important}
+body.light #socialAppMfaLoginGate input{
+  background:#f7f8fa !important;border-color:#cbd1da !important;color:#171717 !important;
+}
+body.light #socialAppMfaLoginGate input::placeholder{color:#788292 !important}
+body.light #socialAppMfaLoginGate button:not([id="socialAppMfaLoginVerify"]){
+  background:#f0e7fa !important;border-color:#b99bd8 !important;color:#43265f !important;
+}
+body.dark #socialAppMfaLoginGate > div{background:#111 !important;color:#fff !important;border-color:#333 !important}
+body.dark #socialAppMfaLoginGate input{background:#080808 !important;color:#fff !important}
+</style>
 </head>
 <body class="dark">
   
@@ -66696,7 +66730,9 @@ https://instagram.com/yourname"></textarea>
   }
   const avatarHtml=avatar?'<a href="'+portfolioEscape(profileHref)+'"><img src="'+portfolioEscape(avatar)+'" alt="Open creator profile" style="width:88px;height:88px;border-radius:50%;object-fit:cover;margin-bottom:12px"></a>':'';
   const verified=profile.verified===true?'<span class="verified">✓ Verified</span>':'';
-  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style></head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
+  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+portfolioEscape(data.title||name)+'</title><style>*{box-sizing:border-box}body{margin:0;background:#100d16;color:#f7f2fb;font:16px system-ui;line-height:1.6}.wrap{max-width:760px;margin:auto;padding:32px 20px}header{padding:30px;border-radius:20px;background:linear-gradient(135deg,#48206b,#17111f);border:1px solid #70449a}h1{margin:0 0 8px}article{padding:16px;margin:12px 0;border:1px solid #49345b;border-radius:14px;background:#1b1523;overflow:hidden}.post-link{display:block;color:inherit;text-decoration:none}.open-label{display:block;color:#d5aaff;font-size:13px;margin-top:10px}article img,article video{display:block}a{color:#d5aaff;margin-right:12px}small{color:#bdaacb}.verified{display:inline-block;color:#c8a4ff;border:1px solid #70449a;border-radius:20px;padding:1px 8px;font-size:12px}.foot{margin-top:32px;color:#9d8ca9;font-size:12px}</style>
+
+</head><body><main class="wrap"><header>'+avatarHtml+'<a href="'+portfolioEscape(profileHref)+'" style="color:#d5aaff;font-size:13px;text-decoration:none">'+portfolioEscape(name)+' '+verified+' · View SocialApp profile</a><h1>'+portfolioEscape(data.title||'Creator portfolio')+'</h1><p style="white-space:pre-wrap">'+portfolioEscape(data.bio).replace(/\n/g,'<br>')+'</p>'+linkHtml+'</header><h2>Featured content</h2>'+(postCards.join('\n')||'<p>No featured public posts selected.</p>')+'<p class="foot">Creator portfolio exported from SocialApp. Public featured content only.</p></main></body></html>';
   const blob=new Blob([html],{type:'text/html;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='SocialApp-Creator-Portfolio.html';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2500);
   message('saPortfolioMessage','Portfolio exported. Images and smaller videos are embedded in the file; very large videos use a secure link that expires after 7 days.');
  }
