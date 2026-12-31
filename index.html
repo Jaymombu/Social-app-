@@ -8084,52 +8084,58 @@ window.__socialAppStopAuthenticatedWork = async function () {
   try { window.__socialAppClearTransientScreens?.(); } catch (_) {}
 };
 
-// Record a newly authenticated session outside Supabase's auth callback lock.
-// The server deduplicates by Supabase session ID; this client-side guard only
-// prevents overlapping requests during MFA completion and Android resume.
-window.__socialAppLoginAlertChecks = window.__socialAppLoginAlertChecks || new Map();
+// Record a new-device login outside Supabase's auth callback lock.
 window.__socialAppRecordLoginAlert = function(authSession) {
   const accessToken = authSession?.access_token;
   const userId = authSession?.user?.id;
-  if (!accessToken || !userId || typeof supabase === "undefined") return Promise.resolve(false);
+  if (!accessToken || !userId || typeof supabase === "undefined") return;
 
-  const checkKey = `${userId}:${accessToken}`;
-  const existingCheck = window.__socialAppLoginAlertChecks.get(checkKey);
-  if (existingCheck) return existingCheck;
+  // Supabase auth callbacks must not start another Supabase request inline.
+  // Deferring to a new task avoids holding the auth lock during the request.
+  window.setTimeout(async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "record-login-alert",
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: {}
+        }
+      );
+      if (error) {
+        console.warn("SocialApp login alert could not be recorded:", error.message || error);
+        return;
+      }
 
-  const checkPromise = new Promise(resolve => {
-    // Never start another Supabase request inline inside onAuthStateChange.
-    window.setTimeout(async () => {
-      let lastError = null;
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          const { data, error } = await supabase.functions.invoke(
-            "record-login-alert",
-            {
-              headers: { Authorization: `Bearer ${accessToken}` },
-              body: {}
-            }
-          );
-          if (error) throw error;
-          console.log("SocialApp login alert check completed.", data);
-          resolve(true);
-          return;
-        } catch (error) {
-          lastError = error;
-          if (attempt < 3) {
-            await new Promise(r => window.setTimeout(r, 700 * attempt));
+      console.log("SocialApp login alert check completed.", data);
+
+      // Realtime may not be subscribed yet on the device that just signed in.
+      // If this session created a new security notification, fetch that row and
+      // display it through the same in-app toast/cache path used by Realtime.
+      if (data?.new_login === true && currentUser?.id === userId) {
+        const { data: rows, error: notificationError } = await supabase
+          .from("notifications")
+          .select("*")
+          .eq("user_id", userId)
+          .eq("type", "security_login")
+          .order("created_at", { ascending: false })
+          .limit(1);
+
+        if (notificationError) {
+          console.warn("Could not load the new login notification:", notificationError);
+        } else {
+          const notification = rows?.[0];
+          if (notification && !seenNotifications.has(notification.id)) {
+            seenNotifications.add(notification.id);
+            mergeNotification(notification);
+            loadUnreadCount();
+            showToastNotification(notification);
           }
         }
       }
-      console.warn("SocialApp login alert request failed after retries:", lastError?.message || lastError);
-      // Permit a later explicit successful-login path to retry if this request
-      // failed transiently. The server-side session-ID check prevents duplicates.
-      window.__socialAppLoginAlertChecks.delete(checkKey);
-      resolve(false);
-    }, 0);
-  });
-  window.__socialAppLoginAlertChecks.set(checkKey, checkPromise);
-  return checkPromise;
+    } catch (error) {
+      console.warn("SocialApp login alert request failed:", error);
+    }
+  }, 0);
 };
 
 // 🔁 keep session always updated
@@ -8183,6 +8189,16 @@ async function __socialAppHandleAuthStateChange(event, newSession) {
   // Only a genuine sign-in creates a login-alert check. INITIAL_SESSION and
   // token refreshes are deliberately excluded to avoid false alerts.
   if (event === "SIGNED_IN" && newSession?.user) {
+    // Register push destinations after a completed sign-in as well as during
+    // initial page bootstrap. Previously these functions only ran in initAuth,
+    // so accounts that logged in after opening the signed-out page had no
+    // Android FCM token or website Push subscription attached to the account.
+    Promise.resolve(registerPush()).catch(error =>
+      console.warn("Website push registration after sign-in failed:", error)
+    );
+    Promise.resolve(registerAndroidPushToken()).catch(error =>
+      console.warn("Android push registration after sign-in failed:", error)
+    );
     window.__socialAppRecordLoginAlert?.(newSession);
   }
 
@@ -43741,9 +43757,6 @@ if(existingSessionData?.session?.user){
   window.__socialAppStartAfterMfa=null;
   const mfaAllowed=await window.__socialAppRequireMfa();
   if(!mfaAllowed)throw new Error("Security verification could not start. Please try again.");
-  // This covers a login that was interrupted at the MFA screen and then
-  // resumed from the login form without a new SIGNED_IN auth event.
-  window.__socialAppRecordLoginAlert?.(existingSessionData.session);
   socialAuthBusy(false);
   closeSocialAuth(true);
   await safeStart();
