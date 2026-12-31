@@ -47303,6 +47303,27 @@ window.openChat = async function (
 
     const earlyChatScreen = document.getElementById("chatScreen");
     const earlyChatPane = document.getElementById("chatMessages");
+
+    // Update the header synchronously from the selected inbox row before
+    // waiting for the authoritative Supabase profile lookup. This prevents
+    // the previous conversation's avatar/name flashing during the transition.
+    const earlySourceProfile = navigationOptions?.sourceData?.profile || null;
+    const earlyChatName = document.getElementById("chatName");
+    const earlyChatAvatar = document.getElementById("chatAvatar");
+    const earlyChatStatus = document.getElementById("chatStatus");
+    const safeEarlyName = String(earlySourceProfile?.name || name || "User");
+    if (earlyChatName) earlyChatName.textContent = safeEarlyName;
+    if (earlyChatAvatar) {
+        earlyChatAvatar.dataset.userId = String(userId || "");
+        earlyChatAvatar.src = earlySourceProfile?.avatar_url ||
+            ("https://ui-avatars.com/api/?name=" + encodeURIComponent(safeEarlyName));
+    }
+    const earlyAvatarOnline = document.getElementById("chatAvatarOnline");
+    if (earlyAvatarOnline) {
+        earlyAvatarOnline.style.display = earlySourceProfile?.online ? "block" : "none";
+    }
+    if (earlyChatStatus) earlyChatStatus.textContent = "Connecting…";
+
     if (earlyChatScreen && earlyChatPane) {
         showScreen("chatScreen", "flex");
         earlyChatScreen.style.setProperty("z-index", "5000", "important");
@@ -48629,7 +48650,7 @@ try {
   await window.openChat(
     selectedChatUserId,
     profile?.name || "User",
-    { source: "inbox" }
+    { source: "inbox", sourceData: { profile: profile || null } }
   );
 } catch (openChatError) {
   console.error("Inbox conversation opening failed:", openChatError);
