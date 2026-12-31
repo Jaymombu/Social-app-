@@ -40669,10 +40669,10 @@ window.openAccountSecuritySettings = async function (addHistory = true) {
         ]);
         if (eventsResult.error) throw eventsResult.error;
         if (alertsResult.error) throw alertsResult.error;
-        const eventTitles = { password_changed: "Password changed", mfa_enabled: "Two-factor authentication enabled", mfa_disabled: "Two-factor authentication disabled", session_revoked: "A device session was signed out", other_sessions_revoked: "Other device sessions signed out" };
+        const eventTitles = { password_changed: "Password changed", mfa_enabled: "Two-factor authentication enabled", mfa_disabled: "Two-factor authentication disabled", session_revoked: "A device session was signed out", other_sessions_revoked: "Other device sessions signed out", unrecognized_device_login: "Unrecognized device sign-in detected", new_network_login: "Sign-in from a new network detected", multiple_active_sessions_login: "Multiple active sessions detected", repeated_failed_password_attempts: "Repeated failed password attempts detected" };
         const rows = [
           ...(eventsResult.data || []).map(row => ({ kind: "event", title: eventTitles[row.event_type] || "Account security changed", detail: "Security activity", created_at: row.created_at })),
-          ...(alertsResult.data || []).map(row => ({ kind: "login", title: "New-device sign-in detected", detail: row.message || "A new device signed in.", created_at: row.created_at }))
+          ...(alertsResult.data || []).map(row => ({ kind: "login", title: /different network/i.test(row.message || "") ? "Sign-in from a new network detected" : /unrecognized device|new device or browser/i.test(row.message || "") ? "Unrecognized device sign-in detected" : "New sign-in detected", detail: row.message || "A new sign-in was detected.", created_at: row.created_at }))
         ].sort((a,b) => new Date(b.created_at) - new Date(a.created_at)).slice(0,30);
         if (!rows.length) { activityList.textContent = "No recent security activity is available."; return; }
         activityList.innerHTML = rows.map(row => `<div style="padding:11px 0;border-bottom:1px solid #303030"><div style="font-weight:700;color:inherit">${escapeHtml(row.title)}</div><div style="margin-top:4px;line-height:1.45;overflow-wrap:anywhere">${escapeHtml(row.detail)}</div><div style="margin-top:5px;font-size:11px;color:#888">${escapeHtml(new Date(row.created_at).toLocaleString())}</div></div>`).join("");
